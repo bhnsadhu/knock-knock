@@ -15,6 +15,8 @@ public struct PatternGrouper: Sendable {
     }
 
     public var pendingCount: Int { taps.count }
+    /// Size of the last group that was dropped for having too few or too many knocks.
+    public private(set) var lastRejectedCount: Int?
 
     /// Add a knock. Returns a finished pattern if this knock came after a gap
     /// that closed the previous one.
@@ -35,11 +37,20 @@ public struct PatternGrouper: Sendable {
 
     public mutating func reset() {
         taps.removeAll()
+        lastRejectedCount = nil
+    }
+
+    public mutating func clearRejected() {
+        lastRejectedCount = nil
     }
 
     private mutating func finish() -> KnockPattern? {
         defer { taps.removeAll() }
-        guard (minCount...maxCount).contains(taps.count) else { return nil }
+        guard (minCount...maxCount).contains(taps.count) else {
+            lastRejectedCount = taps.count
+            return nil
+        }
+        lastRejectedCount = nil
         return KnockPattern(taps: taps)
     }
 }

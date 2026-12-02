@@ -300,7 +300,6 @@ struct SettingsPage: View {
 
 struct CalibrationView: View {
     @Bindable var model: AppModel
-    @State private var applyThreshold = true
 
     var body: some View {
         VStack(spacing: 12) {
@@ -314,7 +313,6 @@ struct CalibrationView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .onDisappear { model.cancelCalibration() }
     }
 
     private var intro: some View {
@@ -384,15 +382,15 @@ struct CalibrationView: View {
             } else {
                 Text("Not enough knocks to tell the sides apart.")
             }
-            if let t = session.suggestedThreshold {
-                Toggle(String(format: "Tune sensitivity to these knocks (%.3f g)", t), isOn: $applyThreshold)
+            if session.result != nil {
+                Label("Saved", systemImage: "checkmark.circle.fill")
                     .font(.callout)
+                    .foregroundStyle(.green)
             }
             HStack {
                 Button("Try again") { model.startCalibration() }
-                Button("Save") { model.saveCalibration(applyThreshold: applyThreshold) }
+                Button("Done") { model.finishCalibration() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(session.result == nil)
             }
         }
     }

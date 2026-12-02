@@ -10,6 +10,8 @@ rm -rf dist
 mkdir -p dist/KnockKnock.app/Contents/MacOS
 cp "$BIN/KnockKnock" dist/KnockKnock.app/Contents/MacOS/
 cp support/Info.plist dist/KnockKnock.app/Contents/
+mkdir -p dist/KnockKnock.app/Contents/Resources
+cp support/AppIcon.icns dist/KnockKnock.app/Contents/Resources/
 cp "$BIN/knockd" dist/knockd
 
 # Sign with an Apple Development certificate when there is one, so macOS

@@ -8,6 +8,8 @@
 	<string>KnockKnock</string>
 	<key>CFBundleDisplayName</key>
 	<string>KnockKnock</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleExecutable</key>
 	<string>KnockKnock</string>
 	<key>CFBundlePackageType</key>
