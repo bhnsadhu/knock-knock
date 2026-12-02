@@ -43,6 +43,9 @@ final class Windows: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         // Open on whatever desktop you're looking at, even over a full-screen app.
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        // A normal-level window over a full-screen app is drawn on top but
+        // clicks still go to the app underneath. Floating fixes the hit order.
+        window.level = .floating
         window.delegate = self
         window.identifier = NSUserInterfaceItemIdentifier(id)
         window.center()
