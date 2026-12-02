@@ -68,6 +68,7 @@ final class SPUSensor {
 
     func start() throws {
         guard devices.isEmpty else { return }
+        wakeDrivers()
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleSPUHIDDevice"), &iterator) == KERN_SUCCESS else {
             throw SensorError.notFound
@@ -84,7 +85,6 @@ final class SPUSensor {
                 continue
             }
             found += 1
-            wake(service)
 
             guard let device = IOHIDDeviceCreate(kCFAllocatorDefault, service) else {
                 errors.append("\(kind.rawValue): IOHIDDeviceCreate failed")
@@ -115,7 +115,7 @@ final class SPUSensor {
 
     /// Re-sends the "start reporting" properties, e.g. after sleep.
     func rewake() {
-        services.forEach(wake)
+        wakeDrivers()
     }
 
     /// Returns report counts since the last call, then resets them.
@@ -139,19 +139,29 @@ final class SPUSensor {
         onSample?(kind, v, now)
     }
 
-    private func wake(_ service: io_service_t) {
+    /// Tells every SPU sensor driver to power up and report. Values must be
+    /// 32-bit CFNumbers; this matches the known-working open-source readers.
+    private func wakeDrivers() {
         var iterator: io_iterator_t = 0
-        guard IORegistryEntryGetChildIterator(service, "IOService", &iterator) == KERN_SUCCESS else { return }
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleSPUHIDDriver"), &iterator) == KERN_SUCCESS else {
+            return
+        }
         defer { IOObjectRelease(iterator) }
+        let properties: [(String, Int32)] = [
+            ("SensorPropertyReportingState", 1),
+            ("SensorPropertyPowerState", 1),
+            ("ReportInterval", Int32(clamping: interval)),
+        ]
         while true {
-            let child = IOIteratorNext(iterator)
-            if child == 0 { break }
-            if IOObjectConformsTo(child, "AppleSPUHIDDriver") != 0 {
-                IORegistryEntrySetCFProperty(child, "SensorPropertyReportingState" as CFString, NSNumber(value: 1))
-                IORegistryEntrySetCFProperty(child, "SensorPropertyPowerState" as CFString, NSNumber(value: 1))
-                IORegistryEntrySetCFProperty(child, "ReportInterval" as CFString, NSNumber(value: interval))
+            let driver = IOIteratorNext(iterator)
+            if driver == 0 { break }
+            for (key, value) in properties {
+                var v = value
+                if let number = CFNumberCreate(kCFAllocatorDefault, .sInt32Type, &v) {
+                    IORegistryEntrySetCFProperty(driver, key as CFString, number)
+                }
             }
-            IOObjectRelease(child)
+            IOObjectRelease(driver)
         }
     }
 
