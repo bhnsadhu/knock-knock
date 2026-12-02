@@ -19,9 +19,13 @@ public final class TapDetector {
         public var refractory: Double = 0.12
         /// High-pass filter time constant for acceleration, in seconds.
         public var highPassTau: Double = 0.05
-        /// A second or third knock follows soon after the first, so within this
-        /// many seconds of a knock the bar drops to `followUpFactor` of normal.
-        /// Soft follow-up knocks then still count, without making a lone bump trigger.
+        /// A second or third knock follows soon after the first, so from
+        /// `followUpDelay` to `followUpWindow` seconds after a knock the bar drops
+        /// to `followUpFactor` of normal. Soft follow-up knocks then still count,
+        /// and a lone bump still doesn't. The delay skips the chassis ringing
+        /// that follows every knock (it fades within about 0.2 s), which would
+        /// otherwise count as extra knocks.
+        public var followUpDelay: Double = 0.25
         public var followUpWindow: Double = 0.7
         public var followUpFactor: Double = 0.5
         /// Sustained rotation above this (deg/s) counts as the Mac being moved.
@@ -41,7 +45,7 @@ public final class TapDetector {
 
     /// Easier bar for knocks that follow one that just landed.
     private func threshold(at t: Double) -> Double {
-        guard t < followUpUntil else { return effectiveThreshold }
+        guard t >= followUpFrom && t < followUpUntil else { return effectiveThreshold }
         return max(settings.threshold * settings.followUpFactor, noise * settings.noiseFactor * 0.6)
     }
 
@@ -55,6 +59,7 @@ public final class TapDetector {
     private var gyroPeakMagnitude = 0.0
     private var refractoryUntil = -Double.infinity
     private var movingUntil = -Double.infinity
+    private var followUpFrom = Double.infinity
     private var followUpUntil = -Double.infinity
 
     public init() {}
@@ -112,7 +117,8 @@ public final class TapDetector {
             if t - tapStart >= settings.window {
                 current = nil
                 refractoryUntil = tapStart + settings.refractory
-                followUpUntil = t + settings.followUpWindow
+                followUpFrom = tapStart + settings.followUpDelay
+                followUpUntil = tapStart + settings.followUpWindow
                 return tap
             }
             return nil

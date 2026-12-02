@@ -99,6 +99,11 @@ final class KnockCoreTests: XCTestCase {
         XCTAssertEqual(detect([(1.0, 0.4), (1.3, 0.03)]).count, 2)
     }
 
+    func testSoftRingingRightAfterKnockIsNotAKnock() {
+        // Chassis ringing 0.13 s after a knock must not count as another knock.
+        XCTAssertEqual(detect([(1.0, 0.4), (1.13, 0.03)]).count, 1)
+    }
+
     func testLoneSoftKnockIsIgnored() {
         XCTAssertEqual(detect([(1.0, 0.03)]).count, 0)
     }
