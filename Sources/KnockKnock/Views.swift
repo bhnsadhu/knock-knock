@@ -123,7 +123,7 @@ struct MenuView: View {
             }
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 380)
     }
 }
 
@@ -201,13 +201,16 @@ struct TriggerRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Toggle(isOn: isOn) {
-                Text(slot.title)
-                    .foregroundStyle(highlighted ? Color.accentColor : .primary)
-            }
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            Spacer()
+            Text(slot.title)
+                .foregroundStyle(highlighted ? Color.accentColor : .primary)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(width: 58, alignment: .leading)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            Spacer(minLength: 0)
             if action.isOn {
                 Menu {
                     Section("Media") {
@@ -224,8 +227,23 @@ struct TriggerRow: View {
                     }
                     Button("An app…") { chooseApp() }
                 } label: {
-                    Text(action.displayName)
+                    HStack(spacing: 4) {
+                        Text(action.displayName)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(width: 200, height: 22)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
+                    .contentShape(Rectangle())
                 }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                 .fixedSize()
                 Button(action: test) { Image(systemName: "play.fill") }
                     .buttonStyle(.borderless)
