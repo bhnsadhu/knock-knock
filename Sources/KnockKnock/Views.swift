@@ -73,7 +73,6 @@ struct LiveStatus: View {
 
 struct MenuView: View {
     @Bindable var model: AppModel
-    @State private var showMore = false
 
     private var needsAccessibility: Bool {
         !model.accessibilityTrusted && TriggerSlot.allCases.contains {
@@ -108,23 +107,6 @@ struct MenuView: View {
                 }
 
                 TriggersPage(model: model)
-
-                Button {
-                    showMore.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.right")
-                            .rotationEffect(.degrees(showMore ? 90 : 0))
-                            .font(.caption.weight(.semibold))
-                        Text("More")
-                        Spacer()
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-
-                if showMore { MorePage(model: model) }
             }
 
             Divider()
@@ -134,6 +116,9 @@ struct MenuView: View {
                     Text("Last: \(last)").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if model.config.sideModel != nil {
+                    Button("Recalibrate") { model.startCalibration() }.controlSize(.small)
+                }
                 Button("Quit") { NSApp.terminate(nil) }.controlSize(.small)
             }
         }
@@ -247,61 +232,6 @@ struct TriggerRow: View {
                     .help("Try it now")
             }
         }
-    }
-}
-
-// MARK: - More
-
-struct MorePage: View {
-    @Bindable var model: AppModel
-
-    private var sensitivity: Binding<Double> {
-        Binding(get: { Sensitivity.value(for: model.config.threshold) },
-                set: { model.config.threshold = Sensitivity.threshold(for: $0) })
-    }
-
-    private var launchAtLogin: Binding<Bool> {
-        Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 })
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Sensitivity")
-                LiveMeter(model: model)
-                HStack {
-                    Text("Harder").font(.caption).foregroundStyle(.secondary)
-                    Slider(value: sensitivity, in: 0...1)
-                    Text("Softer").font(.caption).foregroundStyle(.secondary)
-                }
-                Text("A knock counts when the bar passes the red line.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Time between knocks")
-                HStack {
-                    Text("Quick").font(.caption).foregroundStyle(.secondary)
-                    Slider(value: $model.config.maxGap, in: 0.3...1.0)
-                    Text("Slow").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-
-            Toggle("Ignore knocks while typing", isOn: $model.config.suppressWhileTyping)
-            Toggle("Play a sound", isOn: $model.config.playSound)
-            Toggle("Open at login", isOn: launchAtLogin)
-
-            if let side = model.config.sideModel {
-                HStack {
-                    Text("Left / right: \(Int(side.accuracy * 100))% accurate")
-                    Spacer()
-                    Button("Redo") { model.startCalibration() }
-                }
-            }
-        }
-        .controlSize(.small)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

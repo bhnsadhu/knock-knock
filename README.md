@@ -34,7 +34,7 @@ The dropdown has media keys, screenshot, lock screen, any of your Apple Shortcut
 
 ## Tuning and debugging
 
-- **Sensitivity** (under **More**): a knock counts when the live meter passes the red line.
+- **Sensitivity** is set by the left/right setup from how hard you knock. Recalibrate if knocks stop registering.
 - **Typing and clicking** shake the chassis too, so knocks within about 0.3 s of a key press or click are ignored.
 - **Moving the Mac** pauses detection.
 - **Knock log**: `~/Library/Logs/KnockKnock.log` lists every knock and pattern, and says why nothing fired when nothing did (too slow, too many knocks, just typed, no action set).
