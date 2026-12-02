@@ -240,9 +240,15 @@ final class AppModel {
         }
     }
 
+    /// Registers the app with Accessibility and opens that settings page.
+    /// macOS only shows its own prompt once, so always open the page too.
     func requestAccessibility() {
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         accessibilityTrusted = AXIsProcessTrustedWithOptions(options)
+        guard !accessibilityTrusted else { return }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     // MARK: - Settings actions
