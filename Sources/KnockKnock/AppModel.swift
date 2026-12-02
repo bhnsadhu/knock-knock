@@ -65,6 +65,8 @@ struct CalibrationSession {
 
 @Observable
 final class AppModel {
+    static let shared = AppModel()
+
     var config: AppConfig {
         didSet {
             guard config != oldValue else { return }

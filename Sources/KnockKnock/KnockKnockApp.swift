@@ -2,7 +2,8 @@ import SwiftUI
 
 @main
 struct KnockKnockApp: App {
-    @State private var model = AppModel()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var model = AppModel.shared
 
     var body: some Scene {
         MenuBarExtra {
@@ -11,17 +12,5 @@ struct KnockKnockApp: App {
             Image(systemName: model.menuSymbol)
         }
         .menuBarExtraStyle(.window)
-
-        Window("KnockKnock Settings", id: "settings") {
-            SettingsView(model: model)
-        }
-        .defaultLaunchBehavior(.suppressed)
-        .windowResizability(.contentMinSize)
-
-        Window("Calibrate KnockKnock", id: "calibrate") {
-            CalibrationView(model: model)
-        }
-        .defaultLaunchBehavior(.suppressed)
-        .windowResizability(.contentSize)
     }
 }

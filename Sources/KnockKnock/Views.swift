@@ -45,16 +45,10 @@ struct LevelMeter: View {
     }
 }
 
-private func openWindow(_ id: String, _ action: OpenWindowAction) {
-    action(id: id)
-    NSApp.activate()
-}
-
 // MARK: - Menu bar popover
 
 struct MenuView: View {
     @Bindable var model: AppModel
-    @Environment(\.openWindow) private var openWindowAction
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -105,8 +99,8 @@ struct MenuView: View {
             Divider()
 
             HStack {
-                Button("Settings…") { openWindow("settings", openWindowAction) }
-                Button("Calibrate…") { openWindow("calibrate", openWindowAction) }
+                Button("Settings…") { Windows.shared.showSettings(model) }
+                Button("Calibrate…") { Windows.shared.showCalibration(model) }
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }
             }
@@ -121,7 +115,6 @@ struct MenuView: View {
 
 struct SettingsView: View {
     @Bindable var model: AppModel
-    @Environment(\.openWindow) private var openWindowAction
 
     private var sensitivity: Binding<Double> {
         Binding(get: { Sensitivity.value(for: model.config.threshold) },
@@ -216,7 +209,7 @@ struct SettingsView: View {
                 }
                 HStack {
                     Button(model.config.sideModel == nil ? "Calibrate…" : "Recalibrate…") {
-                        openWindow("calibrate", openWindowAction)
+                        Windows.shared.showCalibration(model)
                     }
                     if model.config.sideModel != nil {
                         Button("Forget calibration", role: .destructive) { model.resetCalibration() }
@@ -290,8 +283,8 @@ struct TriggerRow: View {
 
 struct CalibrationView: View {
     @Bindable var model: AppModel
+    var onDone: () -> Void = {}
     @State private var applyThreshold = true
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 18) {
@@ -382,7 +375,7 @@ struct CalibrationView: View {
                 Button("Try again") { model.startCalibration() }
                 Button("Save") {
                     model.saveCalibration(applyThreshold: applyThreshold)
-                    dismiss()
+                    onDone()
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(session.result == nil)
