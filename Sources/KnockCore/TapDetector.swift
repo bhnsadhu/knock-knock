@@ -1,0 +1,120 @@
+import Foundation
+
+/// Turns a raw accelerometer + gyroscope stream into individual knocks.
+///
+/// Gravity and slow motion are removed with a one-pole high-pass filter. A knock
+/// starts when the filtered acceleration crosses the threshold (or a multiple of
+/// the running noise floor, whichever is higher), is measured over a short
+/// window, and is followed by a refractory period so its ringing isn't counted
+/// twice. Detection pauses while the Mac is being rotated or carried.
+public final class TapDetector {
+    public struct Settings: Sendable {
+        /// Minimum knock strength, in g.
+        public var threshold: Double = 0.05
+        /// A knock must also exceed this multiple of the noise floor.
+        public var noiseFactor: Double = 5
+        /// How long one knock is measured for, in seconds.
+        public var window: Double = 0.03
+        /// Time after a knock starts before another can start, in seconds.
+        public var refractory: Double = 0.12
+        /// High-pass filter time constant for acceleration, in seconds.
+        public var highPassTau: Double = 0.05
+        /// Sustained rotation above this (deg/s) counts as the Mac being moved.
+        public var moveThreshold: Double = 8
+
+        public init() {}
+    }
+
+    public var settings = Settings()
+    /// Running noise floor of the filtered acceleration, in g.
+    public private(set) var noise: Double = 0.005
+    /// Recent peak of the filtered acceleration (decays), in g. For meters.
+    public private(set) var level: Double = 0
+    public private(set) var isMoving = false
+
+    public var effectiveThreshold: Double { max(settings.threshold, noise * settings.noiseFactor) }
+
+    private var accelLP: Vec3?
+    private var gyroLP: Vec3?
+    private var gyroHP = Vec3.zero
+    private var lastAccelTime: Double?
+    private var lastGyroTime: Double?
+    private var current: Tap?
+    private var tapStart = 0.0
+    private var gyroPeakMagnitude = 0.0
+    private var refractoryUntil = -Double.infinity
+    private var movingUntil = -Double.infinity
+
+    public init() {}
+
+    private static func step(_ dt: Double) -> Double { min(max(dt, 0.0001), 0.05) }
+
+    public func addGyro(_ g: Vec3, at t: Double) {
+        let dt = Self.step(t - (lastGyroTime ?? t))
+        lastGyroTime = t
+        guard var lp = gyroLP else {
+            gyroLP = g
+            return
+        }
+        if current == nil {
+            lp += (g - lp) * (dt / (0.2 + dt))
+            gyroLP = lp
+        }
+        gyroHP = g - lp
+
+        isMoving = lp.magnitude > settings.moveThreshold
+        if isMoving { movingUntil = t + 0.5 }
+
+        if var tap = current {
+            tap.gyroSum += gyroHP
+            if gyroHP.magnitude > gyroPeakMagnitude {
+                gyroPeakMagnitude = gyroHP.magnitude
+                tap.gyroPeak = gyroHP
+            }
+            current = tap
+        }
+    }
+
+    /// Feed one accelerometer sample. Returns a knock once its window has closed.
+    public func addAccel(_ a: Vec3, at t: Double) -> Tap? {
+        let dt = Self.step(t - (lastAccelTime ?? t))
+        lastAccelTime = t
+        guard var lp = accelLP else {
+            accelLP = a
+            return nil
+        }
+        if current == nil {
+            lp += (a - lp) * (dt / (settings.highPassTau + dt))
+            accelLP = lp
+        }
+        let hp = a - lp
+        let m = hp.magnitude
+        level = max(m, level * exp(-dt / 0.15))
+
+        if var tap = current {
+            if m > tap.magnitude {
+                tap.magnitude = m
+                tap.accelPeak = hp
+            }
+            current = tap
+            if t - tapStart >= settings.window {
+                current = nil
+                refractoryUntil = tapStart + settings.refractory
+                return tap
+            }
+            return nil
+        }
+
+        guard t >= refractoryUntil else { return nil }
+        let moving = isMoving || t < movingUntil
+        if !moving && m > effectiveThreshold {
+            tapStart = t
+            gyroPeakMagnitude = gyroHP.magnitude
+            current = Tap(time: t, magnitude: m, accelFirst: hp, accelPeak: hp, gyroSum: gyroHP, gyroPeak: gyroHP)
+            return nil
+        }
+        // Track the noise floor, ignoring outliers so knocks don't inflate it.
+        noise += (min(m, noise * 4) - noise) * (dt / (1.0 + dt))
+        return nil
+    }
+}

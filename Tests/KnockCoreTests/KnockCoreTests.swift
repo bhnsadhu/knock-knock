@@ -1,0 +1,123 @@
+import XCTest
+@testable import KnockCore
+
+final class KnockCoreTests: XCTestCase {
+    private func tap(at t: Double) -> Tap {
+        Tap(time: t, magnitude: 0.2, accelFirst: Vec3(1, 0, 0), accelPeak: Vec3(1, 0, 0),
+            gyroSum: Vec3(0, 1, 0), gyroPeak: Vec3(0, 1, 0))
+    }
+
+    // MARK: Grouper
+
+    func testGroupsDoubleKnock() {
+        var g = PatternGrouper(maxGap: 0.6)
+        XCTAssertNil(g.add(tap(at: 0)))
+        XCTAssertNil(g.add(tap(at: 0.3)))
+        XCTAssertNil(g.poll(now: 0.8))
+        XCTAssertEqual(g.poll(now: 1.0)?.count, 2)
+        XCTAssertEqual(g.pendingCount, 0)
+    }
+
+    func testGroupsTripleKnock() {
+        var g = PatternGrouper(maxGap: 0.6)
+        _ = g.add(tap(at: 0))
+        _ = g.add(tap(at: 0.25))
+        _ = g.add(tap(at: 0.5))
+        XCTAssertEqual(g.poll(now: 1.2)?.count, 3)
+    }
+
+    func testIgnoresSingleAndTooManyKnocks() {
+        var g = PatternGrouper(maxGap: 0.6)
+        _ = g.add(tap(at: 0))
+        XCTAssertNil(g.poll(now: 1))
+        for i in 0..<4 { _ = g.add(tap(at: 2 + Double(i) * 0.2)) }
+        XCTAssertNil(g.poll(now: 4))
+    }
+
+    func testNewKnockAfterGapClosesPreviousPattern() {
+        var g = PatternGrouper(maxGap: 0.6)
+        _ = g.add(tap(at: 0))
+        _ = g.add(tap(at: 0.3))
+        XCTAssertEqual(g.add(tap(at: 2))?.count, 2)
+        XCTAssertEqual(g.pendingCount, 1)
+    }
+
+    // MARK: Detector
+
+    func testDetectsTwoSyntheticKnocks() {
+        let d = TapDetector()
+        var seed: UInt64 = 42
+        func noise() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return (Double(seed >> 33) / Double(1 << 31) - 0.5) * 0.004
+        }
+        let rate = 1000.0
+        let knockTimes = [1.0, 1.3]
+        var taps: [Tap] = []
+        for i in 0..<Int(2 * rate) {
+            let t = Double(i) / rate
+            var a = Vec3(noise(), noise(), -1 + noise())
+            var g = Vec3(noise(), noise(), noise())
+            for k in knockTimes where t >= k && t < k + 0.005 {
+                let decay = exp(-(t - k) / 0.002)
+                a += Vec3(0.4, 0, 0.2) * decay
+                g += Vec3(0, 30, 0) * decay
+            }
+            d.addGyro(g, at: t)
+            if let tap = d.addAccel(a, at: t) { taps.append(tap) }
+        }
+        XCTAssertEqual(taps.count, 2)
+        XCTAssertEqual(taps.first?.time ?? 0, 1.0, accuracy: 0.002)
+        XCTAssertGreaterThan(taps.first?.magnitude ?? 0, 0.2)
+        XCTAssertGreaterThan(taps.first?.gyroSum.y ?? 0, 0)
+        XCTAssertFalse(d.isMoving)
+    }
+
+    func testIgnoresKnocksWhileMoving() {
+        let d = TapDetector()
+        var count = 0
+        for i in 0..<2000 {
+            let t = Double(i) / 1000
+            d.addGyro(Vec3(0, 0, 40), at: t)  // rotating the laptop
+            let a = Vec3(t == 1.0 ? 0.5 : 0, 0, -1)
+            if d.addAccel(a, at: t) != nil { count += 1 }
+        }
+        XCTAssertEqual(count, 0)
+    }
+
+    // MARK: Side model
+
+    func testSideModelSeparatesSides() {
+        var seed: UInt64 = 7
+        func jitter() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return (Double(seed >> 33) / Double(1 << 31) - 0.5) * 0.3
+        }
+        func sample(_ sign: Double) -> [Double] {
+            (0..<12).map { i in (i % 3 == 1 ? sign : 0.2) + jitter() }
+        }
+        let left = (0..<6).map { _ in sample(1) }
+        let right = (0..<6).map { _ in sample(-1) }
+        let model = try! XCTUnwrap(SideModel.train(left: left, right: right))
+        XCTAssertEqual(model.accuracy, 1)
+        XCTAssertGreaterThan(model.score(sample(1)), 0)
+        XCTAssertLessThan(model.score(sample(-1)), 0)
+    }
+
+    func testSideModelNeedsBothSides() {
+        XCTAssertNil(SideModel.train(left: [[1, 2]], right: []))
+    }
+
+    // MARK: Protocol
+
+    func testMessageRoundTripThroughLineBuffer() {
+        let message = DaemonMessage(kind: .tap, tap: tap(at: 12.5))
+        let data = LineCodec.encode(message)!
+        var buffer = LineBuffer()
+        XCTAssertTrue(buffer.append(data.prefix(10)).isEmpty)
+        let lines = buffer.append(data.dropFirst(10) + LineCodec.encode(ClientMessage(kind: .config, threshold: 0.1))!)
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertEqual(LineCodec.decode(DaemonMessage.self, from: lines[0]), message)
+        XCTAssertEqual(LineCodec.decode(ClientMessage.self, from: lines[1])?.threshold, 0.1)
+    }
+}
