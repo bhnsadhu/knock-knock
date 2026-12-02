@@ -96,7 +96,6 @@ final class AppModel {
     @ObservationIgnored private var inputMonitor: InputMonitor?
 
     init() {
-        Trace.start()
         config = AppConfig.load()
         grouper.maxGap = config.maxGap
 

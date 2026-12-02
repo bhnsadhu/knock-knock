@@ -41,7 +41,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     func show() {
         guard let button = item.button else { return }
-        Trace.log("icon clicked, showing popup")
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
