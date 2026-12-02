@@ -1,15 +1,15 @@
 # KnockKnock
 
-Knock twice or three times on your MacBook's palm rest, left or right of the trackpad, to run something: an Apple Shortcut, a shell command, a keystroke, or opening an app or URL.
+Knock twice or three times on your MacBook's palm rest to run something: play/pause, a Shortcut, an app, a keystroke or a shell command.
 
 It uses the accelerometer and gyroscope built into Apple Silicon MacBooks, so it reacts to knocks, not to sound.
 
 ## How it works
 
 - **knockd** is a small background service that runs as root, because macOS only lets root read the motion sensor. It detects single knocks and streams them over a local socket (`/var/run/knockknock.sock`, open to logged-in users only). It never runs your actions.
-- **KnockKnock.app** is a menu bar app that runs as you. It groups knocks into patterns (×2, ×3), works out left or right from your calibration, and runs the action you set.
+- **KnockKnock.app** is a menu bar app that runs as you. It groups knocks into patterns (×2, ×3) and runs the action you set.
 
-Four triggers: **Left ×2, Left ×3, Right ×2, Right ×3**.
+Two triggers: **Knock twice** and **Knock 3 times**.
 
 ## Install
 
@@ -19,30 +19,28 @@ Needs an Apple Silicon MacBook, macOS 15 or later, and Xcode or the Swift toolch
 ./scripts/install.sh
 ```
 
-This builds everything, installs the service (asks for your password once) and opens the app. A hand icon appears in the menu bar. Everything is in its popup, under three tabs:
+This builds everything, installs the service (asks for your password once) and opens the app. A hand icon appears in the menu bar. Click it and pick what each trigger does from the dropdown. The ▶ button tries it. That's all.
 
-1. **Settings → Accessibility → Grant.** Needed for keystroke actions and for ignoring knocks while you type.
-2. **Left / Right → Start.** Knock 8 times on the left palm rest, then 8 times on the right. It saves as soon as you finish. Until you calibrate, every knock counts as left.
-3. **Triggers:** pick an action for each pattern, then click **Test**.
+If you pick a key press (play/pause, volume, screenshot), the app asks for Accessibility permission once.
 
 Remove it with `./scripts/uninstall.sh` (add `--all` to delete your settings too).
 
 ## Actions
 
+The dropdown has media keys, screenshot, lock screen, any of your Shortcuts, and an app picker. **Something else…** takes:
+
 | Type | Example |
 | --- | --- |
-| Shortcut | `Toggle Focus` (pick from the list) |
-| Shell | `open -g raycast://extensions/...` or `say hello` (runs with `zsh -lc` as you) |
-| Keystroke | `cmd+shift+4`, `ctrl+opt+right`, `playpause`, `next`, `volumeup`, `mute` |
-| Open | `Safari`, `~/Notes/todo.md`, `https://example.com` |
+| Command | `open -g raycast://extensions/...` or `say hello` (runs with `zsh -lc` as you) |
+| Keys | `cmd+shift+4`, `ctrl+opt+right`, `playpause` |
+| App or link | `Safari`, `~/Notes/todo.md`, `https://example.com` |
 
 ## Tuning and debugging
 
-- **Sensitivity**: the live meter at the top of the popup shows how hard each knock lands against the red threshold line.
+- **Sensitivity** (under **More**): a knock counts when the live meter passes the red line.
 - **Typing and clicking** shake the chassis too, so knocks within about 0.3 s of a key press or click are ignored.
 - **Moving the Mac** pauses detection.
 - **Knock log**: `~/Library/Logs/KnockKnock.log` lists every knock and pattern, and says why nothing fired when nothing did (too slow, too many knocks, just typed, no action set).
-- **Only one side set up?** If a count has an action on one side only, a knock on either side fires it.
 
 Try the detector from a terminal (stop the service first, or it will keep the sensor busy):
 
