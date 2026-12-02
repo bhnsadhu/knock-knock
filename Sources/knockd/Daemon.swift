@@ -1,0 +1,204 @@
+import Foundation
+import KnockCore
+
+struct Options {
+    enum Mode { case serve, probe, taps, detect }
+    var mode = Mode.serve
+    var interval = 1000
+    var threshold: Double?
+    var moveThreshold: Double?
+    var socketPath = KnockSocket.path
+}
+
+final class Daemon {
+    static let version = "1.0"
+
+    private let options: Options
+    private let sensor: SPUSensor
+    private let detector = TapDetector()
+    private var server: SocketServer?
+    private var rates = (accel: 0.0, gyro: 0.0)
+    private var sensorError: String?
+    private var timers: [Timer] = []
+
+    init(options: Options) {
+        self.options = options
+        sensor = SPUSensor(interval: options.interval)
+        if let t = options.threshold { detector.settings.threshold = t }
+        if let m = options.moveThreshold { detector.settings.moveThreshold = m }
+    }
+
+    func run() {
+        switch options.mode {
+        case .probe: probe()
+        case .taps: taps(group: false)
+        case .detect: taps(group: true)
+        case .serve: serve()
+        }
+    }
+
+    // MARK: - Terminal modes
+
+    /// Streams raw sensor values once a second, plus the first raw reports in hex.
+    private func probe() {
+        startSensorOrExit()
+        var shown: [SensorKind: Int] = [:]
+        var last: [SensorKind: Vec3] = [:]
+        var peak = 0.0
+
+        sensor.onRawReport = { kind, bytes in
+            guard shown[kind, default: 0] < 2 else { return }
+            shown[kind, default: 0] += 1
+            print("raw \(kind.rawValue) (\(bytes.count) bytes): " + bytes.map { String(format: "%02x", $0) }.joined(separator: " "))
+        }
+        sensor.onSample = { [unowned self] kind, v, t in
+            last[kind] = v
+            _ = self.feed(kind, v, t)
+            peak = max(peak, self.detector.level)
+        }
+
+        print("Probing the motion sensor. Knock on the palm rests. Ctrl-C to stop.")
+        every(1) { [unowned self] in
+            self.updateRates()
+            let a = last[.accel] ?? .zero
+            let g = last[.gyro] ?? .zero
+            let line = String(format: "accel %4.0f Hz (%+.3f %+.3f %+.3f) g | gyro %4.0f Hz (%+7.2f %+7.2f %+7.2f) dps | peak %.3f g | noise %.4f g",
+                              self.rates.accel, a.x, a.y, a.z, self.rates.gyro, g.x, g.y, g.z, peak, self.detector.noise)
+            print(line + (self.detector.isMoving ? " | moving" : ""))
+            peak = 0
+        }
+    }
+
+    /// Prints each knock, and with `group`, each finished pattern.
+    private func taps(group: Bool) {
+        startSensorOrExit()
+        var grouper = PatternGrouper()
+        sensor.onSample = { [unowned self] kind, v, t in
+            guard let tap = self.feed(kind, v, t) else { return }
+            print(Self.describe(tap))
+            if group, let pattern = grouper.add(tap) { Self.printPattern(pattern) }
+        }
+        if group {
+            every(0.1) {
+                if let pattern = grouper.poll(now: Date().timeIntervalSince1970) { Self.printPattern(pattern) }
+            }
+        }
+        print(String(format: "Listening for knocks (threshold %.3f g). Ctrl-C to stop.", detector.settings.threshold))
+    }
+
+    private static func describe(_ tap: Tap) -> String {
+        let a = tap.accelFirst.unit
+        let g = tap.gyroSum.unit
+        return String(format: "tap %.3f g  accel(%+.2f %+.2f %+.2f)  gyroΣ(%+.2f %+.2f %+.2f)  hint %@",
+                      tap.magnitude, a.x, a.y, a.z, g.x, g.y, g.z, dominantAxis(tap.gyroSum) as NSString)
+    }
+
+    private static func dominantAxis(_ v: Vec3) -> String {
+        let axes = [("x", v.x), ("y", v.y), ("z", v.z)]
+        guard let top = axes.max(by: { abs($0.1) < abs($1.1) }), abs(top.1) > 0 else { return "-" }
+        return "g" + top.0 + (top.1 >= 0 ? "+" : "-")
+    }
+
+    private static func printPattern(_ pattern: KnockPattern) {
+        let hints = pattern.taps.map { dominantAxis($0.gyroSum) }.joined(separator: " ")
+        print("→ \(pattern.count) knocks   [\(hints)]")
+    }
+
+    // MARK: - Service mode
+
+    private func serve() {
+        let server = SocketServer(path: options.socketPath)
+        do {
+            try server.start()
+        } catch {
+            fputs("knockd: cannot listen on \(options.socketPath): \(error)\n", stderr)
+            exit(1)
+        }
+        self.server = server
+
+        server.onConnect = { [unowned self] fd in
+            server.send(DaemonMessage(kind: .hello, message: "knockd \(Self.version)"), to: fd)
+            if let e = self.sensorError { server.send(DaemonMessage(kind: .error, message: e), to: fd) }
+        }
+        server.onMessage = { [unowned self] message in
+            if message.kind == .config, let t = message.threshold, t.isFinite {
+                self.detector.settings.threshold = min(max(t, 0.005), 2)
+            }
+        }
+        sensor.onSample = { [unowned self] kind, v, t in
+            guard let tap = self.feed(kind, v, t), server.clientCount > 0 else { return }
+            server.broadcast(DaemonMessage(kind: .tap, tap: tap))
+        }
+
+        trySensor()
+        every(1) { [unowned self] in self.updateRates() }
+        every(0.1) { [unowned self] in
+            guard server.clientCount > 0 else { return }
+            server.broadcast(DaemonMessage(kind: .status, status: self.currentStatus()))
+        }
+        every(2) { [unowned self] in
+            // The sensor goes quiet after sleep; ask it to report again.
+            if self.sensor.isRunning && Date().timeIntervalSince1970 - self.sensor.lastReportTime > 2 {
+                self.sensor.rewake()
+            }
+        }
+        log("listening on \(options.socketPath)")
+    }
+
+    private func trySensor() {
+        do {
+            try sensor.start()
+            sensorError = nil
+            log("motion sensor open")
+        } catch {
+            let message = "\(error)" + (getuid() != 0 ? " (knockd must run as root)" : "")
+            if sensorError != message { log(message) }
+            sensorError = message
+            server?.broadcast(DaemonMessage(kind: .error, message: message))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.trySensor() }
+        }
+    }
+
+    private func currentStatus() -> SensorStatus {
+        let fresh = sensor.isRunning && Date().timeIntervalSince1970 - sensor.lastReportTime < 1
+        return SensorStatus(level: detector.level, noise: detector.noise, threshold: detector.effectiveThreshold,
+                            accelRate: rates.accel, gyroRate: rates.gyro, moving: detector.isMoving, sensorOK: fresh)
+    }
+
+    // MARK: - Helpers
+
+    private func feed(_ kind: SensorKind, _ v: Vec3, _ t: Double) -> Tap? {
+        switch kind {
+        case .gyro:
+            detector.addGyro(v, at: t)
+            return nil
+        case .accel:
+            return detector.addAccel(v, at: t)
+        }
+    }
+
+    private func startSensorOrExit() {
+        do {
+            try sensor.start()
+        } catch {
+            fputs("knockd: \(error)\n", stderr)
+            if getuid() != 0 { fputs("Reading the motion sensor needs root. Try: sudo \(CommandLine.arguments[0]) …\n", stderr) }
+            exit(1)
+        }
+    }
+
+    private func updateRates() {
+        let counts = sensor.takeCounts()
+        rates = (Double(counts[.accel] ?? 0), Double(counts[.gyro] ?? 0))
+    }
+
+    private func every(_ seconds: Double, _ block: @escaping () -> Void) {
+        let timer = Timer(timeInterval: seconds, repeats: true) { _ in block() }
+        RunLoop.main.add(timer, forMode: .common)
+        timers.append(timer)
+    }
+
+    private func log(_ message: String) {
+        fputs("knockd: \(message)\n", stderr)
+    }
+}

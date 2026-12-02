@@ -1,0 +1,178 @@
+import Foundation
+import IOKit
+import IOKit.hid
+import KnockCore
+
+enum SensorKind: String {
+    case accel, gyro
+}
+
+enum SensorError: Error, CustomStringConvertible {
+    case notFound
+    case openFailed([String])
+
+    var description: String {
+        switch self {
+        case .notFound:
+            return "No Apple Silicon motion sensor found (AppleSPUHIDDevice, usage page 0xFF00, usage 3/9)."
+        case .openFailed(let errors):
+            return "Could not open the motion sensor: " + errors.joined(separator: "; ")
+        }
+    }
+}
+
+private final class ReportBox {
+    weak var sensor: SPUSensor?
+    let kind: SensorKind
+
+    init(sensor: SPUSensor, kind: SensorKind) {
+        self.sensor = sensor
+        self.kind = kind
+    }
+}
+
+private func spuReportCallback(
+    context: UnsafeMutableRawPointer?, result: IOReturn, sender: UnsafeMutableRawPointer?,
+    type: IOHIDReportType, reportID: UInt32, report: UnsafeMutablePointer<UInt8>, length: CFIndex
+) {
+    guard let context else { return }
+    let box = Unmanaged<ReportBox>.fromOpaque(context).takeUnretainedValue()
+    box.sensor?.handle(kind: box.kind, report: report, length: length)
+}
+
+/// Reads the undocumented accelerometer and gyroscope behind Apple Silicon's
+/// sensor processor (SPU). Requires root.
+///
+/// Each sensor is an `AppleSPUHIDDevice` on vendor usage page 0xFF00
+/// (usage 3 = accelerometer, 9 = gyroscope). The sensors stay asleep until their
+/// `AppleSPUHIDDriver` is told to report. Reports are 22 bytes with three
+/// little-endian Int32 values at offsets 6, 10 and 14, scaled by 1/65536.
+final class SPUSensor {
+    var onSample: ((SensorKind, Vec3, Double) -> Void)?
+    var onRawReport: ((SensorKind, [UInt8]) -> Void)?
+    private(set) var lastReportTime: Double = 0
+
+    private let interval: Int
+    private var counts: [SensorKind: Int] = [:]
+    private var devices: [IOHIDDevice] = []
+    private var services: [io_service_t] = []
+    private var boxes: [Unmanaged<ReportBox>] = []
+    private var buffers: [UnsafeMutablePointer<UInt8>] = []
+
+    var isRunning: Bool { !devices.isEmpty }
+
+    /// - Parameter interval: requested report interval in microseconds.
+    init(interval: Int) {
+        self.interval = interval
+    }
+
+    func start() throws {
+        guard devices.isEmpty else { return }
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleSPUHIDDevice"), &iterator) == KERN_SUCCESS else {
+            throw SensorError.notFound
+        }
+        defer { IOObjectRelease(iterator) }
+
+        var found = 0
+        var errors: [String] = []
+        while true {
+            let service = IOIteratorNext(iterator)
+            if service == 0 { break }
+            guard let kind = Self.kind(of: service) else {
+                IOObjectRelease(service)
+                continue
+            }
+            found += 1
+            wake(service)
+
+            guard let device = IOHIDDeviceCreate(kCFAllocatorDefault, service) else {
+                errors.append("\(kind.rawValue): IOHIDDeviceCreate failed")
+                IOObjectRelease(service)
+                continue
+            }
+            let result = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
+            guard result == kIOReturnSuccess else {
+                errors.append("\(kind.rawValue): IOHIDDeviceOpen 0x\(String(UInt32(bitPattern: result), radix: 16))")
+                IOObjectRelease(service)
+                continue
+            }
+
+            let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 4096)
+            let box = Unmanaged.passRetained(ReportBox(sensor: self, kind: kind))
+            IOHIDDeviceRegisterInputReportCallback(device, buffer, 4096, spuReportCallback, box.toOpaque())
+            IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+
+            devices.append(device)
+            services.append(service)
+            boxes.append(box)
+            buffers.append(buffer)
+        }
+
+        if found == 0 { throw SensorError.notFound }
+        if devices.isEmpty { throw SensorError.openFailed(errors) }
+    }
+
+    /// Re-sends the "start reporting" properties, e.g. after sleep.
+    func rewake() {
+        services.forEach(wake)
+    }
+
+    /// Returns report counts since the last call, then resets them.
+    func takeCounts() -> [SensorKind: Int] {
+        defer { counts = [:] }
+        return counts
+    }
+
+    fileprivate func handle(kind: SensorKind, report: UnsafeMutablePointer<UInt8>, length: Int) {
+        let now = Date().timeIntervalSince1970
+        lastReportTime = now
+        counts[kind, default: 0] += 1
+        if let onRawReport {
+            onRawReport(kind, Array(UnsafeBufferPointer(start: report, count: length)))
+        }
+        guard length >= 18 else { return }
+        let scale = 1.0 / 65536.0
+        let v = Vec3(Double(Self.int32(report, 6)) * scale,
+                     Double(Self.int32(report, 10)) * scale,
+                     Double(Self.int32(report, 14)) * scale)
+        onSample?(kind, v, now)
+    }
+
+    private func wake(_ service: io_service_t) {
+        var iterator: io_iterator_t = 0
+        guard IORegistryEntryGetChildIterator(service, "IOService", &iterator) == KERN_SUCCESS else { return }
+        defer { IOObjectRelease(iterator) }
+        while true {
+            let child = IOIteratorNext(iterator)
+            if child == 0 { break }
+            if IOObjectConformsTo(child, "AppleSPUHIDDriver") != 0 {
+                IORegistryEntrySetCFProperty(child, "SensorPropertyReportingState" as CFString, NSNumber(value: 1))
+                IORegistryEntrySetCFProperty(child, "SensorPropertyPowerState" as CFString, NSNumber(value: 1))
+                IORegistryEntrySetCFProperty(child, "ReportInterval" as CFString, NSNumber(value: interval))
+            }
+            IOObjectRelease(child)
+        }
+    }
+
+    private static func kind(of service: io_service_t) -> SensorKind? {
+        guard intProperty(service, "PrimaryUsagePage") == 0xFF00 else { return nil }
+        switch intProperty(service, "PrimaryUsage") {
+        case 3: return .accel
+        case 9: return .gyro
+        default: return nil
+        }
+    }
+
+    private static func intProperty(_ entry: io_registry_entry_t, _ key: String) -> Int? {
+        guard let value = IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() else {
+            return nil
+        }
+        return (value as? NSNumber)?.intValue
+    }
+
+    private static func int32(_ p: UnsafeMutablePointer<UInt8>, _ offset: Int) -> Int32 {
+        Int32(bitPattern: UInt32(p[offset]) | UInt32(p[offset + 1]) << 8
+            | UInt32(p[offset + 2]) << 16 | UInt32(p[offset + 3]) << 24)
+    }
+}
