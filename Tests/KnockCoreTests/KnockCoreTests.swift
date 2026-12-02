@@ -73,6 +73,40 @@ final class KnockCoreTests: XCTestCase {
         XCTAssertFalse(d.isMoving)
     }
 
+    /// Runs 2.5 s of quiet sensor data with knocks of the given (time, strength).
+    private func detect(_ knocks: [(time: Double, strength: Double)]) -> [Tap] {
+        let d = TapDetector()
+        var seed: UInt64 = 7
+        func noise() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return (Double(seed >> 33) / Double(1 << 31) - 0.5) * 0.004
+        }
+        var taps: [Tap] = []
+        for i in 0..<2500 {
+            let t = Double(i) / 1000
+            var a = Vec3(noise(), noise(), -1 + noise())
+            for k in knocks where t >= k.time && t < k.time + 0.005 {
+                a += Vec3(k.strength, 0, 0) * exp(-(t - k.time) / 0.002)
+            }
+            d.addGyro(Vec3(noise(), noise(), noise()), at: t)
+            if let tap = d.addAccel(a, at: t) { taps.append(tap) }
+        }
+        return taps
+    }
+
+    func testSoftFollowUpKnockStillCounts() {
+        // 0.03 g is under the 0.05 g bar, but follows a firm knock by 0.3 s.
+        XCTAssertEqual(detect([(1.0, 0.4), (1.3, 0.03)]).count, 2)
+    }
+
+    func testLoneSoftKnockIsIgnored() {
+        XCTAssertEqual(detect([(1.0, 0.03)]).count, 0)
+    }
+
+    func testSoftKnockLongAfterFirstIsIgnored() {
+        XCTAssertEqual(detect([(0.5, 0.4), (1.8, 0.03)]).count, 1)
+    }
+
     func testIgnoresKnocksWhileMoving() {
         let d = TapDetector()
         var count = 0

@@ -19,6 +19,11 @@ public final class TapDetector {
         public var refractory: Double = 0.12
         /// High-pass filter time constant for acceleration, in seconds.
         public var highPassTau: Double = 0.05
+        /// A second or third knock follows soon after the first, so within this
+        /// many seconds of a knock the bar drops to `followUpFactor` of normal.
+        /// Soft follow-up knocks then still count, without making a lone bump trigger.
+        public var followUpWindow: Double = 0.7
+        public var followUpFactor: Double = 0.5
         /// Sustained rotation above this (deg/s) counts as the Mac being moved.
         public var moveThreshold: Double = 8
 
@@ -34,6 +39,12 @@ public final class TapDetector {
 
     public var effectiveThreshold: Double { max(settings.threshold, noise * settings.noiseFactor) }
 
+    /// Easier bar for knocks that follow one that just landed.
+    private func threshold(at t: Double) -> Double {
+        guard t < followUpUntil else { return effectiveThreshold }
+        return max(settings.threshold * settings.followUpFactor, noise * settings.noiseFactor * 0.6)
+    }
+
     private var accelLP: Vec3?
     private var gyroLP: Vec3?
     private var gyroHP = Vec3.zero
@@ -44,6 +55,7 @@ public final class TapDetector {
     private var gyroPeakMagnitude = 0.0
     private var refractoryUntil = -Double.infinity
     private var movingUntil = -Double.infinity
+    private var followUpUntil = -Double.infinity
 
     public init() {}
 
@@ -100,6 +112,7 @@ public final class TapDetector {
             if t - tapStart >= settings.window {
                 current = nil
                 refractoryUntil = tapStart + settings.refractory
+                followUpUntil = t + settings.followUpWindow
                 return tap
             }
             return nil
@@ -108,7 +121,7 @@ public final class TapDetector {
         guard t >= refractoryUntil else { return nil }
         // Handling the Mac shakes it hard; don't learn that as background noise.
         guard !isMoving && t >= movingUntil else { return nil }
-        if m > effectiveThreshold {
+        if m > threshold(at: t) {
             tapStart = t
             gyroPeakMagnitude = gyroHP.magnitude
             current = Tap(time: t, magnitude: m, accelFirst: hp, accelPeak: hp, gyroSum: gyroHP, gyroPeak: gyroHP)
