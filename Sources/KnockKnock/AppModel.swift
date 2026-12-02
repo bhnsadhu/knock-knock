@@ -136,7 +136,7 @@ final class AppModel {
         if !status.sensorOK { return "Motion sensor isn't responding" }
         if !config.enabled { return "Paused" }
         if status.moving { return "Paused while the Mac is moving" }
-        return "Listening · \(Int(status.accelRate)) Hz"
+        return "Listening · \(Int((status.accelRate / 50).rounded() * 50)) Hz"
     }
 
     var menuSymbol: String {

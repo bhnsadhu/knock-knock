@@ -41,6 +41,8 @@ final class Windows: NSObject, NSWindowDelegate {
         if resizable { window.styleMask.insert(.resizable) }
         if resizable { window.setContentSize(size) }
         window.isReleasedWhenClosed = false
+        // Open on whatever desktop you're looking at, even over a full-screen app.
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.delegate = self
         window.identifier = NSUserInterfaceItemIdentifier(id)
         window.center()
@@ -49,10 +51,14 @@ final class Windows: NSObject, NSWindowDelegate {
     }
 
     private func bringToFront(_ window: NSWindow) {
+        // Becoming a regular app takes a run-loop turn; activating in the same
+        // turn can leave the window on screen but not taking clicks.
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate()
         window.makeKeyAndOrderFront(nil)
-        window.orderFrontRegardless()
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {

@@ -45,6 +45,32 @@ struct LevelMeter: View {
     }
 }
 
+/// The only views that read the 10 Hz sensor status, so the rest of each
+/// window doesn't redraw with it.
+struct LiveMeter: View {
+    let model: AppModel
+
+    var body: some View {
+        LevelMeter(level: model.status?.level ?? 0, threshold: model.status?.threshold ?? model.config.threshold)
+    }
+}
+
+struct LiveStatus: View {
+    let model: AppModel
+    let compact: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(model.health.color).frame(width: compact ? 7 : 8, height: compact ? 7 : 8)
+            Text(model.statusText)
+                .font(compact ? .caption : .body)
+                .foregroundStyle(compact ? .secondary : .primary)
+                .lineLimit(2)
+                .multilineTextAlignment(compact ? .leading : .trailing)
+        }
+    }
+}
+
 // MARK: - Menu bar popover
 
 struct MenuView: View {
@@ -55,13 +81,7 @@ struct MenuView: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("KnockKnock").font(.headline)
-                    HStack(spacing: 6) {
-                        Circle().fill(model.health.color).frame(width: 7, height: 7)
-                        Text(model.statusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
+                    LiveStatus(model: model, compact: true)
                 }
                 Spacer()
                 Toggle("Enabled", isOn: $model.config.enabled)
@@ -70,7 +90,7 @@ struct MenuView: View {
                     .controlSize(.small)
             }
 
-            LevelMeter(level: model.status?.level ?? 0, threshold: model.status?.threshold ?? model.config.threshold)
+            LiveMeter(model: model)
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(TriggerSlot.allCases) { slot in
@@ -134,10 +154,7 @@ struct SettingsView: View {
         Form {
             Section("Status") {
                 LabeledContent("Knock detection") {
-                    HStack(spacing: 6) {
-                        Circle().fill(model.health.color).frame(width: 8, height: 8)
-                        Text(model.statusText).multilineTextAlignment(.trailing)
-                    }
+                    LiveStatus(model: model, compact: false)
                 }
                 if !model.connected {
                     Text("Install the background service with scripts/install.sh, which asks for your password once.")
@@ -165,8 +182,7 @@ struct SettingsView: View {
                     .frame(width: 260)
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    LevelMeter(level: model.status?.level ?? 0,
-                               threshold: model.status?.threshold ?? model.config.threshold)
+                    LiveMeter(model: model)
                     Text(String(format: "Knocks must reach the red line (%.3f g).", model.config.threshold))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -339,7 +355,7 @@ struct CalibrationView: View {
                 }
             }
             .animation(.snappy(duration: 0.2), value: count)
-            LevelMeter(level: model.status?.level ?? 0, threshold: model.status?.threshold ?? model.config.threshold)
+            LiveMeter(model: model)
             Text("Knocks aren't counting? Raise the sensitivity in Settings until the bar crosses the red line.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
