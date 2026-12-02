@@ -104,6 +104,29 @@ final class KnockCoreTests: XCTestCase {
         XCTAssertLessThan(model.score(sample(-1)), 0)
     }
 
+    /// Mirrors the real hardware: one strong axis, eleven noisy ones, few knocks.
+    func testSideModelIgnoresNoisyFeatures() {
+        var seed: UInt64 = 99
+        func noise(_ scale: Double) -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return (Double(seed >> 33) / Double(1 << 31) - 0.5) * 2 * scale
+        }
+        func sample(_ sign: Double) -> [Double] {
+            (0..<12).map { i in i == 3 ? sign * 0.45 + noise(0.35) : noise(0.9) }
+        }
+        let left = (0..<8).map { _ in sample(1) }
+        let right = (0..<8).map { _ in sample(-1) }
+        let model = try! XCTUnwrap(SideModel.train(left: left, right: right))
+        XCTAssertTrue(model.activeFeatures.contains(3))
+        XCTAssertLessThanOrEqual(model.activeFeatures.count, SideModel.maxFeatures)
+        var correct = 0
+        for _ in 0..<200 {
+            if model.score(sample(1)) > 0 { correct += 1 }
+            if model.score(sample(-1)) < 0 { correct += 1 }
+        }
+        XCTAssertGreaterThan(Double(correct) / 400, 0.85)
+    }
+
     func testSideModelNeedsBothSides() {
         XCTAssertNil(SideModel.train(left: [[1, 2]], right: []))
     }

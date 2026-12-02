@@ -14,7 +14,7 @@ struct LogEntry: Identifiable {
 struct CalibrationSession {
     enum Step { case left, right, done }
 
-    static let perSide = 6
+    static let perSide = 8
 
     var step = Step.left
     var left: [Tap] = []
@@ -96,7 +96,14 @@ final class AppModel {
     @ObservationIgnored private var inputMonitor: InputMonitor?
 
     init() {
-        config = AppConfig.load()
+        var loaded = AppConfig.load()
+        if let left = loaded.calibrationLeft, let right = loaded.calibrationRight,
+           let retrained = SideModel.train(left: left, right: right), retrained != loaded.sideModel {
+            // Pick up classifier improvements without recalibrating.
+            loaded.sideModel = retrained
+            loaded.save()
+        }
+        config = loaded
         grouper.maxGap = config.maxGap
 
         client.onMessage = { [weak self] in self?.handle($0) }
@@ -302,6 +309,8 @@ final class AppModel {
         guard let session = calibration, let model = session.result else { return }
         var updated = config
         updated.sideModel = model
+        updated.calibrationLeft = session.left.map(\.features)
+        updated.calibrationRight = session.right.map(\.features)
         if applyThreshold, let t = session.suggestedThreshold { updated.threshold = t }
         config = updated
         calibration = nil
@@ -309,7 +318,11 @@ final class AppModel {
     }
 
     func resetCalibration() {
-        config.sideModel = nil
+        var updated = config
+        updated.sideModel = nil
+        updated.calibrationLeft = nil
+        updated.calibrationRight = nil
+        config = updated
     }
 
     // MARK: - Helpers

@@ -78,6 +78,10 @@ struct AppConfig: Codable, Equatable {
     var playSound = true
     var triggers: [String: TriggerAction] = [:]
     var sideModel: SideModel?
+    /// Calibration knock features, kept so an improved classifier can retrain
+    /// without asking you to knock again.
+    var calibrationLeft: [[Double]]?
+    var calibrationRight: [[Double]]?
 
     init() {}
 
@@ -91,6 +95,8 @@ struct AppConfig: Codable, Equatable {
         playSound = try c.decodeIfPresent(Bool.self, forKey: .playSound) ?? d.playSound
         triggers = try c.decodeIfPresent([String: TriggerAction].self, forKey: .triggers) ?? d.triggers
         sideModel = try? c.decodeIfPresent(SideModel.self, forKey: .sideModel)
+        calibrationLeft = try? c.decodeIfPresent([[Double]].self, forKey: .calibrationLeft)
+        calibrationRight = try? c.decodeIfPresent([[Double]].self, forKey: .calibrationRight)
     }
 
     func action(for slot: TriggerSlot) -> TriggerAction {

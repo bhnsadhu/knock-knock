@@ -58,15 +58,36 @@ public struct SideModel: Codable, Equatable, Sendable {
         func mean(_ rows: [[Double]]) -> [Double] {
             (0..<dims).map { d in rows.reduce(0.0) { $0 + $1[d] } / Double(rows.count) }
         }
-        let ml = mean(left)
-        let mr = mean(right)
+        var ml = mean(left)
+        var mr = mean(right)
         let dof = Double(left.count + right.count - 2)
         let variance = (0..<dims).map { d -> Double in
             let ss = left.reduce(0.0) { $0 + pow($1[d] - ml[d], 2) }
                 + right.reduce(0.0) { $0 + pow($1[d] - mr[d], 2) }
             return ss / dof + regularization
         }
+
+        // With a dozen knocks, weakly separating features add more noise than
+        // signal. Keep only the strongest few; a feature whose two means are
+        // equal contributes nothing to the score.
+        let separation = (0..<dims).map { pow(ml[$0] - mr[$0], 2) / variance[$0] }
+        let ranked = separation.indices.sorted { separation[$0] > separation[$1] }
+        let best = separation[ranked[0]]
+        let keep = Set(ranked.prefix(maxFeatures).filter { separation[$0] >= best * keepFraction })
+        for d in 0..<dims where !keep.contains(d) {
+            let mid = (ml[d] + mr[d]) / 2
+            ml[d] = mid
+            mr[d] = mid
+        }
         return SideModel(meanLeft: ml, meanRight: mr, variance: variance, accuracy: 0,
                          samples: left.count + right.count)
+    }
+
+    static let maxFeatures = 3
+    static let keepFraction = 0.3
+
+    /// Indices of the features the model uses.
+    public var activeFeatures: [Int] {
+        meanLeft.indices.filter { meanLeft[$0] != meanRight[$0] }
     }
 }
