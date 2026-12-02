@@ -1,15 +1,15 @@
 # KnockKnock
 
-Knock twice or three times on your MacBook's palm rest to run something: play/pause, a Shortcut, an app, a keystroke or a shell command.
+Knock twice or three times on your MacBook's palm rest, left or right of the trackpad, to run something: play/pause, a Shortcut, an app, a keystroke or a shell command.
 
 It uses the accelerometer and gyroscope built into Apple Silicon MacBooks, so it reacts to knocks, not to sound.
 
 ## How it works
 
 - **knockd** is a small background service that runs as root, because macOS only lets root read the motion sensor. It detects single knocks and streams them over a local socket (`/var/run/knockknock.sock`, open to logged-in users only). It never runs your actions.
-- **KnockKnock.app** is a menu bar app that runs as you. It groups knocks into patterns (×2, ×3) and runs the action you set.
+- **KnockKnock.app** is a menu bar app that runs as you. It groups knocks into patterns (×2, ×3), works out left or right from your calibration, and runs the action you set.
 
-Two triggers: **Knock twice** and **Knock 3 times**.
+Four triggers: **Left ×2, Left ×3, Right ×2, Right ×3**. Each is a switch. Off does nothing.
 
 ## Install
 
@@ -19,7 +19,10 @@ Needs an Apple Silicon MacBook, macOS 15 or later, and Xcode or the Swift toolch
 ./scripts/install.sh
 ```
 
-This builds everything, installs the service (asks for your password once) and opens the app. A hand icon appears in the menu bar. Click it and pick what each trigger does from the dropdown. The ▶ button tries it. That's all.
+This builds everything, installs the service (asks for your password once) and opens the app. A hand icon appears in the menu bar. Click it, then:
+
+1. **Start** the quick setup: knock 8 times on the left palm rest, then 8 on the right. It saves by itself.
+2. **Flip on** the triggers you want and pick what each does from the dropdown. ▶ tries it.
 
 If you pick a key press (play/pause, volume, screenshot), the app asks for Accessibility permission once.
 
@@ -27,13 +30,7 @@ Remove it with `./scripts/uninstall.sh` (add `--all` to delete your settings too
 
 ## Actions
 
-The dropdown has media keys, screenshot, lock screen, any of your Shortcuts, and an app picker. **Something else…** takes:
-
-| Type | Example |
-| --- | --- |
-| Command | `open -g raycast://extensions/...` or `say hello` (runs with `zsh -lc` as you) |
-| Keys | `cmd+shift+4`, `ctrl+opt+right`, `playpause` |
-| App or link | `Safari`, `~/Notes/todo.md`, `https://example.com` |
+The dropdown has media keys, screenshot, lock screen, any of your Apple Shortcuts, and any app you pick.
 
 ## Tuning and debugging
 
