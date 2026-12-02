@@ -12,7 +12,13 @@ cp "$BIN/KnockKnock" dist/KnockKnock.app/Contents/MacOS/
 cp support/Info.plist dist/KnockKnock.app/Contents/
 cp "$BIN/knockd" dist/knockd
 
-codesign --force --sign - dist/knockd
-codesign --force --sign - dist/KnockKnock.app
+# Sign with an Apple Development certificate when there is one, so macOS
+# keeps the Accessibility permission across rebuilds. Otherwise sign ad hoc,
+# which works but asks for the permission again after every rebuild.
+IDENTITY="${KNOCK_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/{print $2; exit}')}"
+IDENTITY="${IDENTITY:--}"
+codesign --force --sign "$IDENTITY" dist/knockd
+codesign --force --sign "$IDENTITY" dist/KnockKnock.app
+[[ "$IDENTITY" == "-" ]] && echo "Signed ad hoc" || echo "Signed with $IDENTITY"
 
 echo "Built dist/KnockKnock.app and dist/knockd"
