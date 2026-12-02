@@ -2,7 +2,7 @@ import Foundation
 import KnockCore
 
 setvbuf(stdout, nil, _IOLBF, 0)
-signal(SIGPIPE, SIG_IGN)
+// Sockets use SO_NOSIGPIPE, so SIGPIPE stays default: `knockd --probe | head` exits cleanly.
 
 let usage = """
 knockd — knock detection service for KnockKnock (needs root)

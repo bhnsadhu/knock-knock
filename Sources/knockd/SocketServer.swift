@@ -32,7 +32,10 @@ final class SocketServer {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 
-        let bound = UnixSocket.withAddress(path) { bind(fd, $0, $1) } ?? -1
+        guard let bound = UnixSocket.withAddress(path, { bind(fd, $0, $1) }) else {
+            close(fd)
+            throw POSIXError(.ENAMETOOLONG)
+        }
         guard bound == 0 else {
             let code = errno
             close(fd)

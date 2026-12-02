@@ -66,7 +66,16 @@ final class Daemon {
                               self.rates.accel, a.x, a.y, a.z, self.rates.gyro, g.x, g.y, g.z, peak, self.detector.noise)
             print(line + (self.detector.isMoving ? " | moving" : ""))
             peak = 0
+            self.warnIfSilent()
         }
+    }
+
+    /// Without root the sensor opens fine but never reports.
+    private var warnedSilent = false
+    private func warnIfSilent() {
+        guard !warnedSilent, rates.accel == 0, sensor.lastReportTime == 0 else { return }
+        warnedSilent = true
+        fputs("knockd: no data from the motion sensor" + (getuid() != 0 ? " — run with sudo" : "") + "\n", stderr)
     }
 
     /// Prints each knock, and with `group`, each finished pattern.
@@ -137,10 +146,19 @@ final class Daemon {
             server.broadcast(DaemonMessage(kind: .status, status: self.currentStatus()))
         }
         every(2) { [unowned self] in
-            // The sensor goes quiet after sleep; ask it to report again.
-            if self.sensor.isRunning && Date().timeIntervalSince1970 - self.sensor.lastReportTime > 2 {
-                self.sensor.rewake()
+            guard self.sensor.isRunning, Date().timeIntervalSince1970 - self.sensor.lastReportTime > 2 else { return }
+            if getuid() != 0 {
+                // Opens without root but never reports.
+                let message = "No data from the motion sensor: knockd must run as root"
+                if self.sensorError != message {
+                    self.sensorError = message
+                    self.log(message)
+                    server.broadcast(DaemonMessage(kind: .error, message: message))
+                }
+                return
             }
+            // The sensor goes quiet after sleep; ask it to report again.
+            self.sensor.rewake()
         }
         log("listening on \(options.socketPath)")
     }
