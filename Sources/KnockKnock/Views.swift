@@ -125,6 +125,8 @@ struct MenuView: View {
         }
         .padding(14)
         .frame(width: 380)
+        .onAppear { Trace.log("popup opened") }
+        .onDisappear { Trace.log("popup closed") }
     }
 }
 
