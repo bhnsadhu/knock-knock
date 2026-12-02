@@ -71,7 +71,8 @@ struct Preset: Identifiable {
     ]
 
     static let system: [Preset] = [
-        Preset(title: "Full-screen screenshot", kind: .keystroke, value: "cmd+shift+3"),
+        Preset(title: "Screenshot: whole screen", kind: .keystroke, value: "cmd+shift+3"),
+        Preset(title: "Screenshot: pick an area", kind: .keystroke, value: "cmd+shift+4"),
         Preset(title: "Lock screen", kind: .keystroke, value: "ctrl+cmd+q"),
     ]
 
