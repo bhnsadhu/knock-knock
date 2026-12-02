@@ -30,7 +30,7 @@ Remove it with `./scripts/uninstall.sh` (add `--all` to delete your settings too
 
 ## Actions
 
-The dropdown has media keys, screenshot, lock screen, any of your Apple Shortcuts, and any app you pick.
+The dropdown has media keys, full-screen screenshot, lock screen, any of your Apple Shortcuts, and any app you pick.
 
 ## Tuning and debugging
 
