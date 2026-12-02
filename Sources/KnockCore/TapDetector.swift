@@ -106,8 +106,9 @@ public final class TapDetector {
         }
 
         guard t >= refractoryUntil else { return nil }
-        let moving = isMoving || t < movingUntil
-        if !moving && m > effectiveThreshold {
+        // Handling the Mac shakes it hard; don't learn that as background noise.
+        guard !isMoving && t >= movingUntil else { return nil }
+        if m > effectiveThreshold {
             tapStart = t
             gyroPeakMagnitude = gyroHP.magnitude
             current = Tap(time: t, magnitude: m, accelFirst: hp, accelPeak: hp, gyroSum: gyroHP, gyroPeak: gyroHP)
