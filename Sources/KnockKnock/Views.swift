@@ -1,7 +1,9 @@
 import SwiftUI
 import KnockCore
 
-// MARK: - Shared pieces
+// Everything lives in the menu bar popover. Separate windows from a
+// menu-bar-only app don't reliably take clicks over full-screen apps on
+// macOS 26, while the popover always does.
 
 extension AppModel.Health {
     var color: Color {
@@ -32,7 +34,6 @@ struct LevelMeter: View {
                 Capsule()
                     .fill(level > threshold ? Color.accentColor : Color.secondary.opacity(0.6))
                     .frame(width: max(geo.size.width * position(level), 4))
-                    .animation(.linear(duration: 0.08), value: level)
                 Rectangle()
                     .fill(.red)
                     .frame(width: 2, height: geo.size.height + 4)
@@ -45,8 +46,7 @@ struct LevelMeter: View {
     }
 }
 
-/// The only views that read the 10 Hz sensor status, so the rest of each
-/// window doesn't redraw with it.
+/// The only views that read the 10 Hz sensor status, so nothing else redraws with it.
 struct LiveMeter: View {
     let model: AppModel
 
@@ -57,31 +57,37 @@ struct LiveMeter: View {
 
 struct LiveStatus: View {
     let model: AppModel
-    let compact: Bool
 
     var body: some View {
         HStack(spacing: 6) {
-            Circle().fill(model.health.color).frame(width: compact ? 7 : 8, height: compact ? 7 : 8)
+            Circle().fill(model.health.color).frame(width: 7, height: 7)
             Text(model.statusText)
-                .font(compact ? .caption : .body)
-                .foregroundStyle(compact ? .secondary : .primary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 .lineLimit(2)
-                .multilineTextAlignment(compact ? .leading : .trailing)
         }
     }
 }
 
-// MARK: - Menu bar popover
+// MARK: - Popover
 
 struct MenuView: View {
+    enum Page: String, CaseIterable, Identifiable {
+        case triggers = "Triggers"
+        case calibrate = "Left / Right"
+        case settings = "Settings"
+        var id: String { rawValue }
+    }
+
     @Bindable var model: AppModel
+    @State private var page: Page = .triggers
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("KnockKnock").font(.headline)
-                    LiveStatus(model: model, compact: true)
+                    LiveStatus(model: model)
                 }
                 Spacer()
                 Toggle("Enabled", isOn: $model.config.enabled)
@@ -92,48 +98,118 @@ struct MenuView: View {
 
             LiveMeter(model: model)
 
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(TriggerSlot.allCases) { slot in
-                    HStack {
-                        Text(slot.title)
-                            .font(.callout.monospaced())
-                            .foregroundStyle(model.flash && model.lastSlot == slot ? Color.accentColor : .primary)
-                        Spacer(minLength: 12)
-                        Text(model.config.action(for: slot).summary)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
+            Picker("Page", selection: $page) {
+                ForEach(Page.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            Group {
+                switch page {
+                case .triggers: TriggersPage(model: model)
+                case .calibrate: CalibrationView(model: model)
+                case .settings: SettingsPage(model: model)
                 }
             }
-
-            if model.config.sideModel == nil {
-                Text("Not calibrated yet, so every knock counts as left.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else if let last = model.lastPattern {
-                Text("Last: \(last)").font(.caption).foregroundStyle(.secondary)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             Divider()
 
             HStack {
-                Button("Settings…") { Windows.shared.showSettings(model) }
-                Button("Calibrate…") { Windows.shared.showCalibration(model) }
+                if let last = model.lastPattern {
+                    Text("Last: \(last)").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
+                Button("Quit") { NSApp.terminate(nil) }.controlSize(.small)
             }
-            .controlSize(.small)
         }
         .padding(14)
-        .frame(width: 310)
+        .frame(width: 380)
     }
 }
 
-// MARK: - Settings window
+// MARK: - Triggers
 
-struct SettingsView: View {
+struct TriggersPage: View {
+    @Bindable var model: AppModel
+
+    private func action(_ slot: TriggerSlot) -> Binding<TriggerAction> {
+        let accessors = model.binding(for: slot)
+        return Binding(get: accessors.get, set: accessors.set)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(TriggerSlot.allCases) { slot in
+                TriggerRow(slot: slot, action: action(slot), shortcuts: model.shortcutNames,
+                           highlighted: model.flash && model.lastSlot == slot) {
+                    model.test(slot)
+                }
+            }
+            Text("Keystroke: cmd+shift+4, playpause, next, volumeup, mute. Open: an app name, a file path or a URL. Shell runs as you with zsh.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if model.config.sideModel == nil {
+                Text("Not calibrated yet, so every knock counts as left.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .onAppear { model.reloadShortcuts() }
+    }
+}
+
+struct TriggerRow: View {
+    let slot: TriggerSlot
+    @Binding var action: TriggerAction
+    let shortcuts: [String]
+    let highlighted: Bool
+    let test: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(slot.title)
+                    .font(.callout.monospaced().weight(.medium))
+                    .foregroundStyle(highlighted ? Color.accentColor : .primary)
+                Spacer()
+                Picker("Action for \(slot.title)", selection: $action.kind) {
+                    ForEach(ActionKind.allCases) { Text($0.label).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .controlSize(.small)
+            }
+            if action.kind != .none {
+                HStack(spacing: 6) {
+                    TextField(action.kind.placeholder, text: $action.value)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                    if action.kind == .shortcut && !shortcuts.isEmpty {
+                        Menu {
+                            ForEach(shortcuts, id: \.self) { name in
+                                Button(name) { action.value = name }
+                            }
+                        } label: {
+                            Image(systemName: "list.bullet")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help("Pick a shortcut")
+                    }
+                    Button("Test", action: test)
+                        .controlSize(.small)
+                        .disabled(action.value.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Settings
+
+struct SettingsPage: View {
     @Bindable var model: AppModel
 
     private var sensitivity: Binding<Double> {
@@ -145,165 +221,89 @@ struct SettingsView: View {
         Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 })
     }
 
-    private func action(_ slot: TriggerSlot) -> Binding<TriggerAction> {
-        let accessors = model.binding(for: slot)
-        return Binding(get: accessors.get, set: accessors.set)
-    }
-
     var body: some View {
-        Form {
-            Section("Status") {
-                LabeledContent("Knock detection") {
-                    LiveStatus(model: model, compact: false)
-                }
-                if !model.connected {
-                    Text("Install the background service with scripts/install.sh, which asks for your password once.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                LabeledContent("Accessibility") {
-                    if model.accessibilityTrusted {
-                        Text("Granted").foregroundStyle(.secondary)
-                    } else {
-                        Button("Grant…") { model.requestAccessibility() }
-                    }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Accessibility")
+                Spacer()
+                if model.accessibilityTrusted {
+                    Text("Granted").foregroundStyle(.secondary)
+                } else {
+                    Button("Grant…") { model.requestAccessibility() }.controlSize(.small)
                 }
             }
-
-            Section {
-                LabeledContent("Sensitivity") {
-                    Slider(value: sensitivity, in: 0...1) {
-                        EmptyView()
-                    } minimumValueLabel: {
-                        Text("Firm").font(.caption)
-                    } maximumValueLabel: {
-                        Text("Light").font(.caption)
-                    }
-                    .frame(width: 260)
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    LiveMeter(model: model)
-                    Text(String(format: "Knocks must reach the red line (%.3f g).", model.config.threshold))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 2)
-                LabeledContent("Gap between knocks") {
-                    HStack {
-                        Slider(value: $model.config.maxGap, in: 0.3...1.0).frame(width: 200)
-                        Text("\(Int(model.config.maxGap * 1000)) ms")
-                            .monospacedDigit()
-                            .frame(width: 60, alignment: .trailing)
-                    }
-                }
-                Toggle("Ignore knocks while typing or clicking", isOn: $model.config.suppressWhileTyping)
-                Toggle("Play a sound when a trigger fires", isOn: $model.config.playSound)
-            } header: {
-                Text("Detection")
+            if !model.accessibilityTrusted {
+                Text("Needed for keystroke actions and for ignoring knocks while you type.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if !model.connected {
+                Text("The background service isn't running. Run scripts/install.sh.")
+                    .font(.caption)
+                    .foregroundStyle(.red)
             }
 
-            Section {
-                ForEach(TriggerSlot.allCases) { slot in
-                    TriggerRow(slot: slot, action: action(slot), shortcuts: model.shortcutNames) {
-                        model.test(slot)
-                    }
+            Divider()
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Sensitivity")
+                    Spacer()
+                    Text(String(format: "%.3f g", model.config.threshold))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
-            } header: {
-                Text("Triggers")
-            } footer: {
-                Text("Keystroke: cmd+shift+4, ctrl+opt+right, playpause, next, volumeup, mute. Open: an app name, a file path or a URL. Shell commands run as you with zsh.")
+                HStack {
+                    Text("Firm").font(.caption).foregroundStyle(.secondary)
+                    Slider(value: sensitivity, in: 0...1)
+                    Text("Light").font(.caption).foregroundStyle(.secondary)
+                }
+                Text("Knocks must cross the red line on the meter.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("Left and right") {
-                if let side = model.config.sideModel {
-                    LabeledContent("Calibrated", value: "\(Int(side.accuracy * 100))% accurate on \(side.samples) knocks")
-                } else {
-                    Text("Not calibrated. Every knock counts as left until you calibrate.")
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Gap between knocks")
+                    Spacer()
+                    Text("\(Int(model.config.maxGap * 1000)) ms")
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                HStack {
-                    Button(model.config.sideModel == nil ? "Calibrate…" : "Recalibrate…") {
-                        Windows.shared.showCalibration(model)
-                    }
-                    if model.config.sideModel != nil {
-                        Button("Forget calibration", role: .destructive) { model.resetCalibration() }
-                    }
-                }
+                Slider(value: $model.config.maxGap, in: 0.3...1.0)
             }
 
-            Section("General") {
-                Toggle("Open at login", isOn: launchAtLogin)
-            }
+            Toggle("Ignore knocks while typing or clicking", isOn: $model.config.suppressWhileTyping)
+            Toggle("Play a sound when a trigger fires", isOn: $model.config.playSound)
+            Toggle("Open at login", isOn: launchAtLogin)
 
-            Section("Activity") {
-                if model.log.isEmpty {
-                    Text("Nothing yet. Knock twice to try it.").foregroundStyle(.secondary)
-                } else {
-                    ForEach(model.log.reversed()) { entry in
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(entry.time, style: .time)
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            Text(entry.text).textSelection(.enabled)
-                        }
+            if !model.log.isEmpty {
+                Divider()
+                Text("Recent").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(model.log.suffix(4).reversed()) { entry in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(entry.time, style: .time)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Text(entry.text)
+                            .font(.caption)
+                            .lineLimit(2)
                     }
                 }
             }
         }
-        .formStyle(.grouped)
-        .frame(minWidth: 560, minHeight: 640)
-        .onAppear { model.reloadShortcuts() }
     }
 }
 
-struct TriggerRow: View {
-    let slot: TriggerSlot
-    @Binding var action: TriggerAction
-    let shortcuts: [String]
-    let test: () -> Void
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Text(slot.title)
-                .font(.body.monospaced())
-                .frame(width: 72, alignment: .leading)
-            Picker("Action for \(slot.title)", selection: $action.kind) {
-                ForEach(ActionKind.allCases) { Text($0.label).tag($0) }
-            }
-            .labelsHidden()
-            .frame(width: 110)
-            TextField(action.kind.placeholder, text: $action.value)
-                .textFieldStyle(.roundedBorder)
-                .disabled(action.kind == .none)
-            if action.kind == .shortcut && !shortcuts.isEmpty {
-                Menu {
-                    ForEach(shortcuts, id: \.self) { name in
-                        Button(name) { action.value = name }
-                    }
-                } label: {
-                    Image(systemName: "list.bullet")
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Pick a shortcut")
-            }
-            Button("Test", action: test)
-                .disabled(action.kind == .none || action.value.trimmingCharacters(in: .whitespaces).isEmpty)
-        }
-    }
-}
-
-// MARK: - Calibration window
+// MARK: - Calibration
 
 struct CalibrationView: View {
     @Bindable var model: AppModel
-    var onDone: () -> Void = {}
     @State private var applyThreshold = true
 
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 12) {
             if let session = model.calibration {
                 switch session.step {
                 case .left, .right: collecting(session)
@@ -313,30 +313,29 @@ struct CalibrationView: View {
                 intro
             }
         }
-        .padding(28)
-        .frame(width: 440)
+        .frame(maxWidth: .infinity)
         .onDisappear { model.cancelCalibration() }
     }
 
     private var intro: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "hand.tap")
-                .font(.system(size: 40))
-                .foregroundStyle(.tint)
-            Text("Teach KnockKnock left from right")
-                .font(.title3.weight(.semibold))
-            Text("Knock \(CalibrationSession.perSide) times on the palm rest left of the trackpad, then \(CalibrationSession.perSide) times on the right. Leave about a second between knocks and knock as hard as you normally will.")
+        VStack(spacing: 10) {
+            if let side = model.config.sideModel {
+                Text("Calibrated · \(Int(side.accuracy * 100))% accurate")
+                    .font(.callout.weight(.semibold))
+            }
+            Text("Knock \(CalibrationSession.perSide) times on the palm rest left of the trackpad, then \(CalibrationSession.perSide) times on the right. About one knock a second, as hard as you normally will.")
+                .font(.callout)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if !model.connected {
-                Text("The background service isn't running. Run scripts/install.sh first.")
-                    .font(.callout)
-                    .foregroundStyle(.red)
+            HStack {
+                Button(model.config.sideModel == nil ? "Start" : "Recalibrate") { model.startCalibration() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!model.connected)
+                if model.config.sideModel != nil {
+                    Button("Forget", role: .destructive) { model.resetCalibration() }
+                }
             }
-            Button("Start") { model.startCalibration() }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!model.connected)
         }
     }
 
@@ -344,40 +343,41 @@ struct CalibrationView: View {
     private func collecting(_ session: CalibrationSession) -> some View {
         let isLeft = session.step == .left
         let count = isLeft ? session.left.count : session.right.count
-        VStack(spacing: 16) {
+        VStack(spacing: 12) {
             Text(isLeft ? "Knock on the LEFT palm rest" : "Now knock on the RIGHT palm rest")
-                .font(.title3.weight(.semibold))
+                .font(.headline)
             HStack(spacing: 10) {
                 ForEach(0..<CalibrationSession.perSide, id: \.self) { i in
                     Circle()
                         .fill(i < count ? Color.accentColor : Color.secondary.opacity(0.25))
-                        .frame(width: 16, height: 16)
+                        .frame(width: 14, height: 14)
                 }
             }
             .animation(.snappy(duration: 0.2), value: count)
-            LiveMeter(model: model)
-            Text("Knocks aren't counting? Raise the sensitivity in Settings until the bar crosses the red line.")
+            Text("Not counting? Raise sensitivity in Settings until knocks cross the red line.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Cancel") { model.cancelCalibration() }
-                Button("Undo last knock") { model.undoCalibrationTap() }
+                Button("Undo last") { model.undoCalibrationTap() }
                     .disabled(session.left.isEmpty)
             }
+            .controlSize(.small)
         }
     }
 
     @ViewBuilder
     private func result(_ session: CalibrationSession) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 10) {
             if let side = session.result {
                 Text("\(Int(side.accuracy * 100))% accurate")
-                    .font(.largeTitle.weight(.semibold))
+                    .font(.title2.weight(.semibold))
                 Text(side.accuracy >= 0.8
                      ? "Left and right knocks look clearly different."
-                     : "Left and right look alike. Knock nearer the outer edges of the palm rests, then try again.")
+                     : "Left and right look alike. Knock nearer the outer edges, then try again.")
+                    .font(.callout)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -386,15 +386,13 @@ struct CalibrationView: View {
             }
             if let t = session.suggestedThreshold {
                 Toggle(String(format: "Tune sensitivity to these knocks (%.3f g)", t), isOn: $applyThreshold)
+                    .font(.callout)
             }
             HStack {
                 Button("Try again") { model.startCalibration() }
-                Button("Save") {
-                    model.saveCalibration(applyThreshold: applyThreshold)
-                    onDone()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(session.result == nil)
+                Button("Save") { model.saveCalibration(applyThreshold: applyThreshold) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(session.result == nil)
             }
         }
     }

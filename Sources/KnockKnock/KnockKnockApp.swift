@@ -2,7 +2,6 @@ import SwiftUI
 
 @main
 struct KnockKnockApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel.shared
 
     var body: some Scene {

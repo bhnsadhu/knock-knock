@@ -19,13 +19,11 @@ Needs an Apple Silicon MacBook, macOS 15 or later, and Xcode or the Swift toolch
 ./scripts/install.sh
 ```
 
-This builds everything, installs the service (asks for your password once) and opens the app. A hand icon appears in the menu bar.
+This builds everything, installs the service (asks for your password once) and opens the app. A hand icon appears in the menu bar. Everything is in its popup, under three tabs:
 
-Then:
-
-1. **Settings… → Accessibility → Grant.** Needed for keystroke actions and for ignoring knocks while you type.
-2. **Calibrate…** Knock 6 times on the left palm rest, then 6 times on the right. Until you calibrate, every knock counts as left.
-3. Set an action for each trigger, then click **Test**.
+1. **Settings → Accessibility → Grant.** Needed for keystroke actions and for ignoring knocks while you type.
+2. **Left / Right → Start.** Knock 6 times on the left palm rest, then 6 times on the right. Until you calibrate, every knock counts as left.
+3. **Triggers:** pick an action for each pattern, then click **Test**.
 
 Remove it with `./scripts/uninstall.sh` (add `--all` to delete your settings too).
 
@@ -40,7 +38,7 @@ Remove it with `./scripts/uninstall.sh` (add `--all` to delete your settings too
 
 ## Tuning and debugging
 
-- **Sensitivity**: the live meter in Settings shows how hard each knock lands against the red threshold line.
+- **Sensitivity**: the live meter at the top of the popup shows how hard each knock lands against the red threshold line.
 - **Typing and clicking** shake the chassis too, so knocks within about 0.3 s of a key press or click are ignored.
 - **Moving the Mac** pauses detection.
 
