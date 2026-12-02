@@ -95,13 +95,23 @@ final class KnockCoreTests: XCTestCase {
     }
 
     func testSoftFollowUpKnockStillCounts() {
-        // 0.03 g is under the 0.05 g bar, but follows a firm knock by 0.3 s.
-        XCTAssertEqual(detect([(1.0, 0.4), (1.3, 0.03)]).count, 2)
+        // 0.03 g is under the 0.05 g bar, but follows a similar knock by 0.3 s.
+        XCTAssertEqual(detect([(1.0, 0.06), (1.3, 0.03)]).count, 2)
     }
 
     func testSoftRingingRightAfterKnockIsNotAKnock() {
         // Chassis ringing 0.13 s after a knock must not count as another knock.
         XCTAssertEqual(detect([(1.0, 0.4), (1.13, 0.03)]).count, 1)
+    }
+
+    func testRingingAfterHardKnockIsDroppedAtAnyDelay() {
+        for delay in [0.13, 0.2, 0.3, 0.45] {
+            XCTAssertEqual(detect([(1.0, 0.4), (1.0 + delay, 0.03)]).count, 1, "delay \(delay)")
+        }
+    }
+
+    func testEvenDoubleKnockIsKept() {
+        XCTAssertEqual(detect([(1.0, 0.2), (1.25, 0.15)]).count, 2)
     }
 
     func testLoneSoftKnockIsIgnored() {

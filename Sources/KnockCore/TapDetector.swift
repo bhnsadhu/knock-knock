@@ -26,6 +26,11 @@ public final class TapDetector {
         /// that follows every knock (it fades within about 0.2 s), which would
         /// otherwise count as extra knocks.
         public var followUpDelay: Double = 0.25
+        /// Ringing: right after a knock the chassis keeps shaking, weakly. A knock
+        /// within `ringingWindow` seconds that is under `ringingRatio` (20%) of the
+        /// previous knock's strength is that ringing, not a new knock.
+        public var ringingWindow: Double = 0.5
+        public var ringingRatio: Double = 0.2
         public var followUpWindow: Double = 0.7
         public var followUpFactor: Double = 0.5
         /// Sustained rotation above this (deg/s) counts as the Mac being moved.
@@ -59,6 +64,7 @@ public final class TapDetector {
     private var gyroPeakMagnitude = 0.0
     private var refractoryUntil = -Double.infinity
     private var movingUntil = -Double.infinity
+    private var lastKnock: (start: Double, magnitude: Double)?
     private var followUpFrom = Double.infinity
     private var followUpUntil = -Double.infinity
 
@@ -117,6 +123,11 @@ public final class TapDetector {
             if t - tapStart >= settings.window {
                 current = nil
                 refractoryUntil = tapStart + settings.refractory
+                if let last = lastKnock, tapStart - last.start < settings.ringingWindow,
+                   tap.magnitude < last.magnitude * settings.ringingRatio {
+                    return nil  // ringing from the previous knock
+                }
+                lastKnock = (tapStart, tap.magnitude)
                 followUpFrom = tapStart + settings.followUpDelay
                 followUpUntil = tapStart + settings.followUpWindow
                 return tap
