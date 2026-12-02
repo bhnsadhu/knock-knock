@@ -72,18 +72,15 @@ struct LiveStatus: View {
 // MARK: - Popover
 
 struct MenuView: View {
-    enum Page: String, CaseIterable, Identifiable {
-        case triggers = "Triggers"
-        case calibrate = "Left / Right"
-        case settings = "Settings"
-        var id: String { rawValue }
+    @Bindable var model: AppModel
+    @State private var showMore = false
+
+    private var needsAccessibility: Bool {
+        !model.accessibilityTrusted && model.config.triggers.values.contains { $0.kind == .keystroke }
     }
 
-    @Bindable var model: AppModel
-    @State private var page: Page = .triggers
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("KnockKnock").font(.headline)
@@ -96,22 +93,22 @@ struct MenuView: View {
                     .controlSize(.small)
             }
 
-            LiveMeter(model: model)
-
-            Picker("Page", selection: $page) {
-                ForEach(Page.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-
-            Group {
-                switch page {
-                case .triggers: TriggersPage(model: model)
-                case .calibrate: CalibrationView(model: model)
-                case .settings: SettingsPage(model: model)
+            if needsAccessibility {
+                HStack {
+                    Text("Key presses need permission.")
+                        .font(.caption)
+                    Spacer()
+                    Button("Allow…") { model.requestAccessibility() }.controlSize(.small)
                 }
+                .padding(8)
+                .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            TriggersPage(model: model)
+
+            DisclosureGroup("More", isExpanded: $showMore) {
+                MorePage(model: model).padding(.top, 8)
+            }
 
             Divider()
 
@@ -124,7 +121,7 @@ struct MenuView: View {
             }
         }
         .padding(14)
-        .frame(width: 380)
+        .frame(width: 340)
     }
 }
 
@@ -139,21 +136,13 @@ struct TriggersPage: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             ForEach(TriggerSlot.allCases) { slot in
-                TriggerRow(slot: slot, action: action(slot), shortcuts: model.shortcutNames,
+                TriggerRow(title: slot.title, action: action(slot),
+                           shortcuts: model.shortcutNames,
                            highlighted: model.flash && model.lastSlot == slot) {
                     model.test(slot)
                 }
-            }
-            Text("Keystroke: cmd+shift+4, playpause, next, volumeup, mute. Open: an app name, a file path or a URL. Shell runs as you with zsh.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if model.config.sideModel == nil {
-                Text("Not calibrated yet, so every knock counts as left.")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
             }
         }
         .onAppear { model.reloadShortcuts() }
@@ -161,55 +150,90 @@ struct TriggersPage: View {
 }
 
 struct TriggerRow: View {
-    let slot: TriggerSlot
+    let title: String
     @Binding var action: TriggerAction
     let shortcuts: [String]
     let highlighted: Bool
     let test: () -> Void
 
+    @State private var editing = false
+
+    private var showEditor: Bool { editing || action.isCustom }
+
+    private func choose(_ kind: ActionKind, _ value: String) {
+        editing = false
+        action = TriggerAction(kind: kind, value: value)
+    }
+
+    private func chooseApp() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        if panel.runModal() == .OK, let url = panel.url {
+            choose(.open, url.path)
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(slot.title)
-                    .font(.callout.monospaced().weight(.medium))
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(title)
                     .foregroundStyle(highlighted ? Color.accentColor : .primary)
                 Spacer()
-                Picker("Action for \(slot.title)", selection: $action.kind) {
-                    ForEach(ActionKind.allCases) { Text($0.label).tag($0) }
-                }
-                .labelsHidden()
-                .fixedSize()
-                .controlSize(.small)
-            }
-            if action.kind != .none {
-                HStack(spacing: 6) {
-                    TextField(action.kind.placeholder, text: $action.value)
-                        .textFieldStyle(.roundedBorder)
-                        .controlSize(.small)
-                    if action.kind == .shortcut && !shortcuts.isEmpty {
-                        Menu {
-                            ForEach(shortcuts, id: \.self) { name in
-                                Button(name) { action.value = name }
-                            }
-                        } label: {
-                            Image(systemName: "list.bullet")
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .help("Pick a shortcut")
+                Menu {
+                    Button("Nothing") { choose(.none, "") }
+                    Divider()
+                    Section("Media") {
+                        ForEach(Preset.media) { p in Button(p.title) { choose(p.kind, p.value) } }
                     }
-                    Button("Test", action: test)
-                        .controlSize(.small)
+                    Section("System") {
+                        ForEach(Preset.system) { p in Button(p.title) { choose(p.kind, p.value) } }
+                    }
+                    Divider()
+                    if !shortcuts.isEmpty {
+                        Menu("Run a Shortcut") {
+                            ForEach(shortcuts, id: \.self) { name in Button(name) { choose(.shortcut, name) } }
+                        }
+                    }
+                    Button("Open an app…") { chooseApp() }
+                    Button("Something else…") {
+                        editing = true
+                        if action.kind == .none || action.kind == .shortcut { action = TriggerAction(kind: .shell, value: "") }
+                    }
+                } label: {
+                    Text(editing ? "Something else" : action.displayName)
+                }
+                .fixedSize()
+                if action.kind != .none {
+                    Button(action: test) { Image(systemName: "play.fill") }
+                        .buttonStyle(.borderless)
+                        .help("Try it now")
                         .disabled(action.value.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+            }
+            if showEditor {
+                HStack(spacing: 6) {
+                    Picker("Type", selection: $action.kind) {
+                        Text("Command").tag(ActionKind.shell)
+                        Text("Keys").tag(ActionKind.keystroke)
+                        Text("App or link").tag(ActionKind.open)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    TextField(action.kind.placeholder, text: $action.value)
+                        .textFieldStyle(.roundedBorder)
+                }
+                .controlSize(.small)
             }
         }
     }
 }
 
-// MARK: - Settings
+// MARK: - More
 
-struct SettingsPage: View {
+struct MorePage: View {
     @Bindable var model: AppModel
 
     private var sensitivity: Binding<Double> {
@@ -223,65 +247,35 @@ struct SettingsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Accessibility")
-                Spacer()
-                if model.accessibilityTrusted {
-                    Text("Granted").foregroundStyle(.secondary)
-                } else {
-                    Button("Grant…") { model.requestAccessibility() }.controlSize(.small)
-                }
-            }
-            if !model.accessibilityTrusted {
-                Text("Needed for keystroke actions and for ignoring knocks while you type.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if !model.connected {
-                Text("The background service isn't running. Run scripts/install.sh.")
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-
-            Divider()
-
             VStack(alignment: .leading, spacing: 4) {
+                Text("Sensitivity")
+                LiveMeter(model: model)
                 HStack {
-                    Text("Sensitivity")
-                    Spacer()
-                    Text(String(format: "%.3f g", model.config.threshold))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                HStack {
-                    Text("Firm").font(.caption).foregroundStyle(.secondary)
+                    Text("Harder").font(.caption).foregroundStyle(.secondary)
                     Slider(value: sensitivity, in: 0...1)
-                    Text("Light").font(.caption).foregroundStyle(.secondary)
+                    Text("Softer").font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Knocks must cross the red line on the meter.")
+                Text("A knock counts when the bar passes the red line.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             VStack(alignment: .leading, spacing: 4) {
+                Text("Time between knocks")
                 HStack {
-                    Text("Gap between knocks")
-                    Spacer()
-                    Text("\(Int(model.config.maxGap * 1000)) ms")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    Text("Quick").font(.caption).foregroundStyle(.secondary)
+                    Slider(value: $model.config.maxGap, in: 0.3...1.0)
+                    Text("Slow").font(.caption).foregroundStyle(.secondary)
                 }
-                Slider(value: $model.config.maxGap, in: 0.3...1.0)
             }
 
-            Toggle("Ignore knocks while typing or clicking", isOn: $model.config.suppressWhileTyping)
-            Toggle("Play a sound when a trigger fires", isOn: $model.config.playSound)
+            Toggle("Ignore knocks while typing", isOn: $model.config.suppressWhileTyping)
+            Toggle("Play a sound", isOn: $model.config.playSound)
             Toggle("Open at login", isOn: launchAtLogin)
 
             if !model.log.isEmpty {
                 Divider()
-                Text("Recent").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(model.log.suffix(4).reversed()) { entry in
+                ForEach(model.log.suffix(3).reversed()) { entry in
                     HStack(alignment: .firstTextBaseline) {
                         Text(entry.time, style: .time)
                             .font(.caption.monospacedDigit())
@@ -293,105 +287,7 @@ struct SettingsPage: View {
                 }
             }
         }
-    }
-}
-
-// MARK: - Calibration
-
-struct CalibrationView: View {
-    @Bindable var model: AppModel
-
-    var body: some View {
-        VStack(spacing: 12) {
-            if let session = model.calibration {
-                switch session.step {
-                case .left, .right: collecting(session)
-                case .done: result(session)
-                }
-            } else {
-                intro
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var intro: some View {
-        VStack(spacing: 10) {
-            if let side = model.config.sideModel {
-                Text("Calibrated · \(Int(side.accuracy * 100))% accurate")
-                    .font(.callout.weight(.semibold))
-            }
-            Text("Knock \(CalibrationSession.perSide) times on the palm rest left of the trackpad, then \(CalibrationSession.perSide) times on the right. About one knock a second, as hard as you normally will.")
-                .font(.callout)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button(model.config.sideModel == nil ? "Start" : "Recalibrate") { model.startCalibration() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!model.connected)
-                if model.config.sideModel != nil {
-                    Button("Forget", role: .destructive) { model.resetCalibration() }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func collecting(_ session: CalibrationSession) -> some View {
-        let isLeft = session.step == .left
-        let count = isLeft ? session.left.count : session.right.count
-        VStack(spacing: 12) {
-            Text(isLeft ? "Knock on the LEFT palm rest" : "Now knock on the RIGHT palm rest")
-                .font(.headline)
-            HStack(spacing: 10) {
-                ForEach(0..<CalibrationSession.perSide, id: \.self) { i in
-                    Circle()
-                        .fill(i < count ? Color.accentColor : Color.secondary.opacity(0.25))
-                        .frame(width: 14, height: 14)
-                }
-            }
-            .animation(.snappy(duration: 0.2), value: count)
-            Text("Not counting? Raise sensitivity in Settings until knocks cross the red line.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Cancel") { model.cancelCalibration() }
-                Button("Undo last") { model.undoCalibrationTap() }
-                    .disabled(session.left.isEmpty)
-            }
-            .controlSize(.small)
-        }
-    }
-
-    @ViewBuilder
-    private func result(_ session: CalibrationSession) -> some View {
-        VStack(spacing: 10) {
-            if let side = session.result {
-                Text("\(Int(side.accuracy * 100))% accurate")
-                    .font(.title2.weight(.semibold))
-                Text(side.accuracy >= 0.8
-                     ? "Left and right knocks look clearly different."
-                     : "Left and right look alike. Knock nearer the outer edges, then try again.")
-                    .font(.callout)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("Not enough knocks to tell the sides apart.")
-            }
-            if session.result != nil {
-                Label("Saved", systemImage: "checkmark.circle.fill")
-                    .font(.callout)
-                    .foregroundStyle(.green)
-            }
-            HStack {
-                Button("Try again") { model.startCalibration() }
-                Button("Done") { model.finishCalibration() }
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
+        .controlSize(.small)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

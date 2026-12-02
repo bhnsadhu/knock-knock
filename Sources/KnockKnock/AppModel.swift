@@ -10,59 +10,6 @@ struct LogEntry: Identifiable {
     let text: String
 }
 
-/// Collects calibration knocks: first the left side, then the right.
-struct CalibrationSession {
-    enum Step { case left, right, done }
-
-    static let perSide = 8
-
-    var step = Step.left
-    var left: [Tap] = []
-    var right: [Tap] = []
-    var result: SideModel?
-    var suggestedThreshold: Double?
-
-    mutating func add(_ tap: Tap) {
-        switch step {
-        case .left:
-            left.append(tap)
-            if left.count >= Self.perSide { step = .right }
-        case .right:
-            right.append(tap)
-            if right.count >= Self.perSide { finish() }
-        case .done:
-            break
-        }
-    }
-
-    mutating func undo() {
-        switch step {
-        case .left:
-            _ = left.popLast()
-        case .right:
-            if right.isEmpty {
-                step = .left
-                _ = left.popLast()
-            } else {
-                _ = right.popLast()
-            }
-        case .done:
-            break
-        }
-    }
-
-    private mutating func finish() {
-        result = SideModel.train(left: left.map(\.features), right: right.map(\.features))
-        let strengths = (left + right).map(\.magnitude).sorted()
-        if !strengths.isEmpty {
-            // 40% of a soft-ish knock: catches your knocks, skips light bumps.
-            let soft = strengths[strengths.count / 5]
-            suggestedThreshold = min(max(soft * 0.4, Sensitivity.light), Sensitivity.firm)
-        }
-        step = .done
-    }
-}
-
 @Observable
 final class AppModel {
     static let shared = AppModel()
@@ -81,12 +28,10 @@ final class AppModel {
     var daemonError: String?
     var lastPattern: String?
     var lastSlot: TriggerSlot?
-    var lastTapSide: Side?
     var tapPulse = 0
     var flash = false
     var log: [LogEntry] = []
     var accessibilityTrusted = AXIsProcessTrusted()
-    var calibration: CalibrationSession?
     var shortcutNames: [String] = []
 
     @ObservationIgnored private var grouper = PatternGrouper()
@@ -96,14 +41,7 @@ final class AppModel {
     @ObservationIgnored private var inputMonitor: InputMonitor?
 
     init() {
-        var loaded = AppConfig.load()
-        if let left = loaded.calibrationLeft, let right = loaded.calibrationRight,
-           let retrained = SideModel.train(left: left, right: right), retrained != loaded.sideModel {
-            // Pick up classifier improvements without recalibrating.
-            loaded.sideModel = retrained
-            loaded.save()
-        }
-        config = loaded
+        config = AppConfig.load()
         grouper.maxGap = config.maxGap
 
         client.onMessage = { [weak self] in self?.handle($0) }
@@ -168,29 +106,17 @@ final class AppModel {
     }
 
     private func handleTap(_ tap: Tap) {
-        let nearInput = isNearInput(tap.time)
-        let guess = config.sideModel?.classify([tap])
-        let note = String(format: "knock %.3f g, %@", tap.magnitude,
-                          guess.map { "\($0.side.rawValue) \(Int($0.confidence * 100))%" } ?? "side unknown")
-
-        if calibration != nil {
-            KnockLog.write(note + (nearInput ? " — ignored in calibration (just clicked/typed)" : " — calibration"))
-            if !nearInput { calibration?.add(tap) }
-            tapPulse += 1
-            if calibration?.step == .done { commitCalibration() }
-            return
-        }
+        let note = String(format: "knock %.3f g", tap.magnitude)
         guard config.enabled else {
             KnockLog.write(note + " — ignored (KnockKnock is off)")
             return
         }
-        if config.suppressWhileTyping && nearInput {
+        if config.suppressWhileTyping && isNearInput(tap.time) {
             KnockLog.write(note + " — ignored (just clicked/typed)")
             return
         }
         KnockLog.write(note)
 
-        lastTapSide = guess?.side ?? .unknown
         tapPulse += 1
         let pattern = grouper.add(tap)
         logRejectedGroup()
@@ -212,39 +138,24 @@ final class AppModel {
     }
 
     private func fire(_ pattern: KnockPattern) {
-        let (side, confidence) = config.sideModel?.classify(pattern.taps) ?? (.unknown, 0)
-        guard let slot = resolveSlot(side: side, count: pattern.count) else { return }
+        guard let slot = TriggerSlot.slot(count: pattern.count) else { return }
         let action = config.action(for: slot)
+        let name = slot.title
         lastSlot = slot
-        let sideNote = side == .unknown ? "side unknown" : "\(side.rawValue) \(Int(confidence * 100))%"
-        lastPattern = slot.title + (side == .unknown ? "" : " · \(Int(confidence * 100))% sure")
+        lastPattern = name
 
         guard action.kind != .none else {
-            KnockLog.write("→ ×\(pattern.count) (\(sideNote)) → \(slot.title): no action set")
-            addLog("\(slot.title): no action set")
+            KnockLog.write("→ ×\(pattern.count) → \(name): no action set")
+            addLog("\(name): nothing picked yet")
             return
         }
-        KnockLog.write("→ ×\(pattern.count) (\(sideNote)) → \(slot.title) → \(action.summary)")
+        KnockLog.write("→ ×\(pattern.count) → \(name) → \(action.summary)")
         flashIcon()
         if config.playSound { NSSound(named: "Tink")?.play() }
         ActionRunner.run(action) { [weak self] error in
             if let error { KnockLog.write("  action failed: \(error)") }
-            self?.addLog(error.map { "\(slot.title) failed: \($0)" } ?? "\(slot.title) → \(action.summary)")
+            self?.addLog(error.map { "\(name) failed: \($0)" } ?? "\(name) → \(action.displayName)")
         }
-    }
-
-    /// Picks the slot for a pattern. When the detected side has no action for
-    /// this count but the other side does, use the other side: a slip in side
-    /// detection then still does what you set up.
-    private func resolveSlot(side: Side, count: Int) -> TriggerSlot? {
-        guard let left = TriggerSlot.slot(side: .left, count: count),
-              let right = TriggerSlot.slot(side: .right, count: count) else { return nil }
-        let preferred = side == .right ? right : left
-        let other = preferred == left ? right : left
-        if config.action(for: preferred).kind == .none && config.action(for: other).kind != .none {
-            return other
-        }
-        return preferred
     }
 
     private func pushConfig() {
@@ -298,7 +209,7 @@ final class AppModel {
     func test(_ slot: TriggerSlot) {
         let action = config.action(for: slot)
         ActionRunner.run(action) { [weak self] error in
-            self?.addLog(error.map { "Test \(slot.title) failed: \($0)" } ?? "Test \(slot.title) → \(action.summary)")
+            self?.addLog(error.map { "Test \(slot.title) failed: \($0)" } ?? "Test \(slot.title) → \(action.displayName)")
         }
     }
 
@@ -319,48 +230,6 @@ final class AppModel {
                 addLog("Open at login: \(error.localizedDescription)")
             }
         }
-    }
-
-    // MARK: - Calibration
-
-    func startCalibration() {
-        grouper.reset()
-        calibration = CalibrationSession()
-    }
-
-    func undoCalibrationTap() {
-        calibration?.undo()
-    }
-
-    func cancelCalibration() {
-        calibration = nil
-    }
-
-    /// Saves as soon as calibration finishes, so closing the popup can't lose it.
-    /// The finished session stays on screen to show the result.
-    private func commitCalibration() {
-        guard let session = calibration, let model = session.result else { return }
-        var updated = config
-        updated.sideModel = model
-        updated.calibrationLeft = session.left.map(\.features)
-        updated.calibrationRight = session.right.map(\.features)
-        if let t = session.suggestedThreshold { updated.threshold = t }
-        config = updated
-        KnockLog.write(String(format: "calibration saved: %d%% accurate, threshold %.3f g",
-                              Int(model.accuracy * 100), updated.threshold))
-        addLog("Calibrated left/right · \(Int(model.accuracy * 100))% accurate")
-    }
-
-    func finishCalibration() {
-        calibration = nil
-    }
-
-    func resetCalibration() {
-        var updated = config
-        updated.sideModel = nil
-        updated.calibrationLeft = nil
-        updated.calibrationRight = nil
-        config = updated
     }
 
     // MARK: - Helpers

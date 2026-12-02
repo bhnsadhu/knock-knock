@@ -1,5 +1,4 @@
 import Foundation
-import KnockCore
 
 enum ActionKind: String, Codable, CaseIterable, Identifiable {
     case none, shortcut, shell, keystroke, open
@@ -43,16 +42,17 @@ struct TriggerAction: Codable, Equatable {
     }
 }
 
+/// Raw values keep the keys older configs saved ("left2", "left3").
 enum TriggerSlot: String, Codable, CaseIterable, Identifiable {
-    case left2, left3, right2, right3
+    case twice = "left2"
+    case thrice = "left3"
 
     var id: String { rawValue }
-    var side: Side { self == .left2 || self == .left3 ? .left : .right }
-    var count: Int { self == .left2 || self == .right2 ? 2 : 3 }
-    var title: String { "\(side == .left ? "Left" : "Right") ×\(count)" }
+    var count: Int { self == .twice ? 2 : 3 }
+    var title: String { self == .twice ? "Knock twice" : "Knock 3 times" }
 
-    static func slot(side: Side, count: Int) -> TriggerSlot? {
-        allCases.first { $0.side == side && $0.count == count }
+    static func slot(count: Int) -> TriggerSlot? {
+        allCases.first { $0.count == count }
     }
 }
 
@@ -77,11 +77,6 @@ struct AppConfig: Codable, Equatable {
     var suppressWhileTyping = true
     var playSound = true
     var triggers: [String: TriggerAction] = [:]
-    var sideModel: SideModel?
-    /// Calibration knock features, kept so an improved classifier can retrain
-    /// without asking you to knock again.
-    var calibrationLeft: [[Double]]?
-    var calibrationRight: [[Double]]?
 
     init() {}
 
@@ -94,9 +89,13 @@ struct AppConfig: Codable, Equatable {
         suppressWhileTyping = try c.decodeIfPresent(Bool.self, forKey: .suppressWhileTyping) ?? d.suppressWhileTyping
         playSound = try c.decodeIfPresent(Bool.self, forKey: .playSound) ?? d.playSound
         triggers = try c.decodeIfPresent([String: TriggerAction].self, forKey: .triggers) ?? d.triggers
-        sideModel = try? c.decodeIfPresent(SideModel.self, forKey: .sideModel)
-        calibrationLeft = try? c.decodeIfPresent([[Double]].self, forKey: .calibrationLeft)
-        calibrationRight = try? c.decodeIfPresent([[Double]].self, forKey: .calibrationRight)
+        // Older versions had left/right triggers. Keep a right-hand action if the left one was empty.
+        for (left, right) in [("left2", "right2"), ("left3", "right3")] {
+            if (triggers[left]?.kind ?? .none) == .none, let old = triggers[right], old.kind != .none {
+                triggers[left] = old
+            }
+            triggers[right] = nil
+        }
     }
 
     func action(for slot: TriggerSlot) -> TriggerAction {
@@ -120,5 +119,56 @@ struct AppConfig: Codable, Equatable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try? encoder.encode(self).write(to: Self.fileURL, options: .atomic)
+    }
+}
+
+/// Ready-made actions, so most people never type anything.
+struct Preset: Identifiable {
+    let title: String
+    let kind: ActionKind
+    let value: String
+    var id: String { title }
+
+    static let media: [Preset] = [
+        Preset(title: "Play / Pause", kind: .keystroke, value: "playpause"),
+        Preset(title: "Next track", kind: .keystroke, value: "next"),
+        Preset(title: "Previous track", kind: .keystroke, value: "previous"),
+        Preset(title: "Mute", kind: .keystroke, value: "mute"),
+        Preset(title: "Volume up", kind: .keystroke, value: "volumeup"),
+        Preset(title: "Volume down", kind: .keystroke, value: "volumedown"),
+    ]
+
+    static let system: [Preset] = [
+        Preset(title: "Take a screenshot", kind: .keystroke, value: "cmd+shift+4"),
+        Preset(title: "Lock screen", kind: .keystroke, value: "ctrl+cmd+q"),
+    ]
+
+    static func match(_ action: TriggerAction) -> Preset? {
+        (media + system).first { $0.kind == action.kind && $0.value == action.value }
+    }
+}
+
+extension TriggerAction {
+    /// What the menu shows for the current choice.
+    var displayName: String {
+        let v = value.trimmingCharacters(in: .whitespaces)
+        if kind == .none { return "Nothing" }
+        if let preset = Preset.match(self) { return preset.title }
+        switch kind {
+        case .shortcut: return v.isEmpty ? "Shortcut" : v
+        case .open where v.hasSuffix(".app"): return ((v as NSString).lastPathComponent as NSString).deletingPathExtension
+        case .open: return "Open \(v)"
+        default: return "Custom"
+        }
+    }
+
+    /// Shell commands, other keystrokes and links need the text editor.
+    var isCustom: Bool {
+        switch kind {
+        case .none, .shortcut: return false
+        case .open: return !value.hasSuffix(".app")
+        case .shell: return true
+        case .keystroke: return Preset.match(self) == nil
+        }
     }
 }
