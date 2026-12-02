@@ -92,6 +92,10 @@ final class Daemon {
                 if let pattern = grouper.poll(now: Date().timeIntervalSince1970) { Self.printPattern(pattern) }
             }
         }
+        every(2) { [unowned self] in
+            self.updateRates()
+            self.warnIfSilent()
+        }
         print(String(format: "Listening for knocks (threshold %.3f g). Ctrl-C to stop.", detector.settings.threshold))
     }
 
