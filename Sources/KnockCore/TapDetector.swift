@@ -8,6 +8,9 @@ import Foundation
 /// window, and is followed by a refractory period so its ringing isn't counted
 /// twice. Detection pauses while the Mac is being rotated or carried.
 public final class TapDetector {
+    /// Increment when detector behavior changes so the app can recognize an outdated service.
+    public static let revision = 3
+
     public struct Settings: Sendable {
         /// Minimum knock strength, in g.
         public var threshold: Double = 0.05
@@ -67,6 +70,9 @@ public final class TapDetector {
     private var lastKnock: (start: Double, magnitude: Double)?
     private var followUpFrom = Double.infinity
     private var followUpUntil = -Double.infinity
+    private var readyForImpact = true
+    private var quietSince: Double?
+    private var vibrationEnvelope = 0.0
 
     public init() {}
 
@@ -113,6 +119,8 @@ public final class TapDetector {
         let hp = a - lp
         let m = hp.magnitude
         level = max(m, level * exp(-dt / 0.15))
+        let previousEnvelope = vibrationEnvelope * exp(-dt / 0.15)
+        vibrationEnvelope = max(m, previousEnvelope)
 
         if var tap = current {
             if m > tap.magnitude {
@@ -135,17 +143,31 @@ public final class TapDetector {
             return nil
         }
 
+        let triggerThreshold = threshold(at: t)
+        if m < triggerThreshold * 0.6 {
+            if quietSince == nil { quietSince = t }
+            if t - (quietSince ?? t) >= 0.02 { readyForImpact = true }
+        } else {
+            quietSince = nil
+        }
         guard t >= refractoryUntil else { return nil }
         // Handling the Mac shakes it hard; don't learn that as background noise.
         guard !isMoving && t >= movingUntil else { return nil }
-        if m > threshold(at: t) {
+        // Expiring the refractory timer is not a new impact. Require quiet first,
+        // or a fresh rise above the decaying vibration envelope. This also lets
+        // a deliberate second knock arrive before the chassis has fully settled.
+        if m > triggerThreshold && (readyForImpact || m > previousEnvelope * 1.6) {
+            readyForImpact = false
+            quietSince = nil
             tapStart = t
             gyroPeakMagnitude = gyroHP.magnitude
             current = Tap(time: t, magnitude: m, accelFirst: hp, accelPeak: hp, gyroSum: gyroHP, gyroPeak: gyroHP)
             return nil
         }
         // Track the noise floor, ignoring outliers so knocks don't inflate it.
-        noise += (min(m, noise * 4) - noise) * (dt / (1.0 + dt))
+        if readyForImpact {
+            noise += (min(m, noise * 4) - noise) * (dt / (1.0 + dt))
+        }
         return nil
     }
 }

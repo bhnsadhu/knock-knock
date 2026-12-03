@@ -86,6 +86,9 @@ final class AppModel {
     var daemonError: String? {
         didSet { if daemonError != nil { grouper.reset() } }
     }
+    var serviceNeedsUpdate = false {
+        didSet { if serviceNeedsUpdate { grouper.reset() } }
+    }
     var lastPattern: String?
     var lastSlot: TriggerSlot?
     var lastTapSide: Side?
@@ -155,6 +158,7 @@ final class AppModel {
 
     var health: Health {
         if !connected { return .error }
+        if serviceNeedsUpdate { return .error }
         if daemonError != nil { return .error }
         guard let status else { return .warning }
         if !status.sensorOK || status.moving || !config.enabled || isChoosingCommand { return .warning }
@@ -163,6 +167,7 @@ final class AppModel {
 
     var statusText: String {
         if !connected { return "Background service isn't running" }
+        if serviceNeedsUpdate { return "Background service outdated — reinstall KnockKnock" }
         if let daemonError { return daemonError }
         guard let status else { return "Connecting…" }
         if !status.sensorOK { return "Motion sensor isn't responding" }
@@ -179,10 +184,14 @@ final class AppModel {
 
     // MARK: - Daemon messages
 
-    private func handle(_ message: DaemonMessage) {
+    func handle(_ message: DaemonMessage) {
         switch message.kind {
         case .hello:
             daemonError = nil
+            serviceNeedsUpdate = (message.detectorRevision ?? 0) < TapDetector.revision
+            if serviceNeedsUpdate {
+                KnockLog.write("Background service needs detector revision \(TapDetector.revision); reinstall KnockKnock.")
+            }
         case .status:
             status = message.status
             if message.status?.sensorOK == true { daemonError = nil }
@@ -226,7 +235,7 @@ final class AppModel {
     }
 
     private var canListen: Bool {
-        config.enabled && calibration == nil && connected && daemonError == nil
+        config.enabled && calibration == nil && connected && daemonError == nil && !serviceNeedsUpdate
             && status?.sensorOK == true && status?.moving == false && !isChoosingCommand
     }
 

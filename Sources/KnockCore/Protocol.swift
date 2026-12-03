@@ -33,12 +33,15 @@ public struct DaemonMessage: Codable, Equatable, Sendable {
     public var tap: Tap?
     public var status: SensorStatus?
     public var message: String?
+    public var detectorRevision: Int?
 
-    public init(kind: Kind, tap: Tap? = nil, status: SensorStatus? = nil, message: String? = nil) {
+    public init(kind: Kind, tap: Tap? = nil, status: SensorStatus? = nil, message: String? = nil,
+                detectorRevision: Int? = nil) {
         self.kind = kind
         self.tap = tap
         self.status = status
         self.message = message
+        self.detectorRevision = detectorRevision
     }
 }
 

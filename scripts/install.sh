@@ -3,18 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-LABEL=com.knockknock.knockd
-HELPER=/Library/PrivilegedHelperTools/$LABEL
-PLIST=/Library/LaunchDaemons/$LABEL.plist
-
 ./scripts/build.sh
-
-echo "Installing the knockd service (needs admin rights)…"
-sudo launchctl bootout system/$LABEL 2>/dev/null || true
-sudo install -d -m 755 -o root -g wheel /Library/PrivilegedHelperTools
-sudo install -m 755 -o root -g wheel dist/knockd "$HELPER"
-sudo install -m 644 -o root -g wheel support/$LABEL.plist "$PLIST"
-sudo launchctl bootstrap system "$PLIST"
+./scripts/install-service.sh
 
 echo "Installing KnockKnock.app…"
 pkill -x KnockKnock 2>/dev/null || true

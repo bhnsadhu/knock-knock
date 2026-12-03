@@ -130,7 +130,8 @@ final class Daemon {
         self.server = server
 
         server.onConnect = { [unowned self] fd in
-            server.send(DaemonMessage(kind: .hello, message: "knockd \(Self.version)"), to: fd)
+            server.send(DaemonMessage(kind: .hello, message: "knockd \(Self.version)",
+                                      detectorRevision: TapDetector.revision), to: fd)
             if let e = self.sensorError { server.send(DaemonMessage(kind: .error, message: e), to: fd) }
         }
         server.onMessage = { [unowned self] message in

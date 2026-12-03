@@ -66,6 +66,23 @@ struct DetectionStateTests {
         #expect(model.lastSlot == .left2)
     }
 
+    @Test func outdatedServiceCannotClaimToBeListeningOrFireActions() {
+        let model = model()
+        model.handle(DaemonMessage(kind: .hello, message: "knockd 1.0"))
+        addDouble(model)
+        model.tick(now: 11)
+        #expect(model.serviceNeedsUpdate)
+        #expect(model.health == .error)
+        #expect(model.statusText.contains("outdated"))
+        #expect(model.lastSlot == nil)
+
+        model.handle(DaemonMessage(kind: .hello, detectorRevision: TapDetector.revision))
+        #expect(!model.serviceNeedsUpdate)
+        addDouble(model, start: 12)
+        model.tick(now: 13)
+        #expect(model.lastSlot == .left2)
+    }
+
     @Test func commandPickerDiscardsKnocksAndResumesAfterClosing() {
         let model = model()
         addDouble(model)
