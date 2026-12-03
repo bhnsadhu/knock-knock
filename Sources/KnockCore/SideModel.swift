@@ -15,8 +15,16 @@ public struct SideModel: Codable, Equatable, Sendable {
 
     static let regularization = 0.02
 
+    public var isValid: Bool {
+        !meanLeft.isEmpty && meanLeft.count == meanRight.count && meanLeft.count == variance.count
+            && meanLeft.allSatisfy(\.isFinite) && meanRight.allSatisfy(\.isFinite)
+            && variance.allSatisfy { $0.isFinite && $0 > 0 }
+            && accuracy.isFinite && (0...1).contains(accuracy) && samples > 2
+    }
+
     /// Positive means left, negative means right.
     public func score(_ f: [Double]) -> Double {
+        guard isValid, f.allSatisfy(\.isFinite) else { return 0 }
         var s = 0.0
         for i in 0..<min(f.count, meanLeft.count) {
             let d = meanLeft[i] - meanRight[i]
@@ -27,7 +35,7 @@ public struct SideModel: Codable, Equatable, Sendable {
     }
 
     public func classify(_ taps: [Tap]) -> (side: Side, confidence: Double) {
-        guard !taps.isEmpty else { return (.unknown, 0) }
+        guard isValid, !taps.isEmpty else { return (.unknown, 0) }
         let s = taps.reduce(0.0) { $0 + score($1.features) }
         let p = 1 / (1 + exp(-s))
         return (s >= 0 ? .left : .right, max(p, 1 - p))
@@ -53,7 +61,7 @@ public struct SideModel: Codable, Equatable, Sendable {
     static func fit(left: [[Double]], right: [[Double]]) -> SideModel? {
         guard !left.isEmpty, !right.isEmpty, left.count + right.count > 2 else { return nil }
         let dims = left[0].count
-        guard dims > 0, (left + right).allSatisfy({ $0.count == dims }) else { return nil }
+        guard dims > 0, (left + right).allSatisfy({ $0.count == dims && $0.allSatisfy(\.isFinite) }) else { return nil }
 
         func mean(_ rows: [[Double]]) -> [Double] {
             (0..<dims).map { d in rows.reduce(0.0) { $0 + $1[d] } / Double(rows.count) }
@@ -88,6 +96,7 @@ public struct SideModel: Codable, Equatable, Sendable {
 
     /// Indices of the features the model uses.
     public var activeFeatures: [Int] {
-        meanLeft.indices.filter { meanLeft[$0] != meanRight[$0] }
+        guard isValid else { return [] }
+        return meanLeft.indices.filter { meanLeft[$0] != meanRight[$0] }
     }
 }
