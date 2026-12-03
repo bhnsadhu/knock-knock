@@ -21,6 +21,7 @@ let package = Package(
             linkerSettings: [.linkedFramework("ServiceManagement")]
         ),
         .testTarget(name: "KnockCoreTests", dependencies: ["KnockCore"]),
+        .testTarget(name: "KnockKnockTests", dependencies: ["KnockKnock", "KnockCore"]),
     ],
     swiftLanguageModes: [.v5]
 )

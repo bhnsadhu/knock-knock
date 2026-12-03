@@ -73,11 +73,13 @@ struct LiveStatus: View {
 
 struct MenuView: View {
     @Bindable var model: AppModel
+    @State private var editingSlot: TriggerSlot?
+    @State private var showsSettings = false
 
     private var needsAccessibility: Bool {
         !model.accessibilityTrusted && TriggerSlot.allCases.contains {
             let a = model.config.action(for: $0)
-            return a.isOn && a.kind == .keystroke
+            return a.isOn && a.needsAccessibility
         }
     }
 
@@ -95,8 +97,15 @@ struct MenuView: View {
                     .controlSize(.small)
             }
 
-            if model.calibration != nil {
+            if let slot = editingSlot {
+                AppCommandEditor(slot: slot, model: model, initial: model.config.action(for: slot)) { action in
+                    if let action { model.config.triggers[slot.rawValue] = action }
+                    editingSlot = nil
+                }
+            } else if model.calibration != nil {
                 CalibrationView(model: model)
+            } else if showsSettings {
+                SettingsPage(model: model)
             } else {
                 if model.config.sideModel == nil {
                     Banner(text: "Teach it left from right first.", button: "Start") { model.startCalibration() }
@@ -106,17 +115,25 @@ struct MenuView: View {
                     Banner(text: "Key presses need permission.", button: "Allow…") { model.requestAccessibility() }
                 }
 
-                TriggersPage(model: model)
+                TriggersPage(model: model) { editingSlot = $0 }
+                if let entry = model.log.last {
+                    Text(entry.text)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
             }
 
             Divider()
 
             HStack {
-                if let last = model.lastPattern {
-                    Text("Last: \(last)").font(.caption).foregroundStyle(.secondary)
+                if editingSlot == nil && model.calibration == nil {
+                    Button(showsSettings ? "Back" : "Settings…") { showsSettings.toggle() }
+                        .controlSize(.small)
                 }
                 Spacer()
-                if model.config.sideModel != nil {
+                if model.config.sideModel != nil && editingSlot == nil && model.calibration == nil {
                     Button("Recalibrate") { model.startCalibration() }.controlSize(.small)
                 }
                 Button("Quit") { NSApp.terminate(nil) }.controlSize(.small)
@@ -124,6 +141,9 @@ struct MenuView: View {
         }
         .padding(14)
         .frame(width: 380)
+        .onChange(of: editingSlot) { _, slot in
+            model.isEditingAppCommand = slot != nil
+        }
     }
 }
 
@@ -147,6 +167,7 @@ struct Banner: View {
 
 struct TriggersPage: View {
     @Bindable var model: AppModel
+    let editAppCommand: (TriggerSlot) -> Void
 
     private func action(_ slot: TriggerSlot) -> Binding<TriggerAction> {
         let accessors = model.binding(for: slot)
@@ -157,12 +178,52 @@ struct TriggersPage: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(TriggerSlot.allCases) { slot in
                 TriggerRow(slot: slot, action: action(slot), shortcuts: model.shortcutNames,
-                           highlighted: model.flash && model.lastSlot == slot) {
+                           highlighted: model.flash && model.lastSlot == slot,
+                           running: !model.runningSlots.isEmpty,
+                           editAppCommand: { editAppCommand(slot) }) {
                     model.test(slot)
                 }
             }
         }
         .onAppear { model.reloadShortcuts() }
+    }
+}
+
+private struct ActionPicker<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        Menu {
+            content
+        } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 8)
+            .frame(width: 200, height: 22)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(title)
     }
 }
 
@@ -172,6 +233,8 @@ struct TriggerRow: View {
     @Binding var action: TriggerAction
     let shortcuts: [String]
     let highlighted: Bool
+    let running: Bool
+    let editAppCommand: () -> Void
     let test: () -> Void
 
     private var isOn: Binding<Bool> {
@@ -207,12 +270,13 @@ struct TriggerRow: View {
                 .fixedSize()
                 .frame(width: 58, alignment: .leading)
             Toggle("", isOn: isOn)
+                .accessibilityLabel("Enable \(slot.title)")
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
             Spacer(minLength: 0)
             if action.isOn {
-                Menu {
+                ActionPicker(action.displayName) {
                     Section("Media") {
                         ForEach(Preset.media) { p in Button(p.title) { choose(p.kind, p.value) } }
                     }
@@ -220,36 +284,252 @@ struct TriggerRow: View {
                         ForEach(Preset.system) { p in Button(p.title) { choose(p.kind, p.value) } }
                     }
                     Divider()
+                    Button("App command…", action: editAppCommand)
                     if !shortcuts.isEmpty {
                         Menu("My Shortcuts") {
                             ForEach(shortcuts, id: \.self) { name in Button(name) { choose(.shortcut, name) } }
                         }
                     }
-                    Button("An app…") { chooseApp() }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(action.displayName)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(width: 200, height: 22)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
-                    .contentShape(Rectangle())
+                    Button("Open an app…") { chooseApp() }
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
                 Button(action: test) { Image(systemName: "play.fill") }
                     .buttonStyle(.borderless)
+                    .disabled(running || action.validationError != nil)
+                    .accessibilityLabel("Test \(slot.title)")
                     .help("Try it now")
             }
         }
+    }
+}
+
+struct AppCommandEditor: View {
+    let slot: TriggerSlot
+    let model: AppModel
+    @State private var draft: TriggerAction
+    @State private var loadState = CommandLoadState.idle
+    @State private var requestID = UUID()
+    @State private var applications: [CommandApplication] = []
+    let finish: (TriggerAction?) -> Void
+
+    private enum CommandLoadState {
+        case idle, loading, loaded([AppMenuCommand]), needsOpen, failed(String)
+    }
+
+    init(slot: TriggerSlot, model: AppModel, initial: TriggerAction, finish: @escaping (TriggerAction?) -> Void) {
+        self.slot = slot
+        self.model = model
+        self.finish = finish
+        _draft = State(initialValue: initial.kind == .appKeystroke || initial.kind == .appMenu
+                       ? initial : TriggerAction(kind: .appMenu))
+    }
+
+    private var commands: [AppMenuCommand] {
+        if case .loaded(let commands) = loadState { return commands }
+        return []
+    }
+
+    private var commandGroups: [String] {
+        commands.reduce(into: []) { groups, command in
+            if !groups.contains(command.group) { groups.append(command.group) }
+        }
+    }
+
+    private var commandTitle: String {
+        if draft.kind == .appMenu, let path = draft.menuPath { return path.dropFirst().joined(separator: " › ") }
+        if draft.kind == .appKeystroke, !draft.value.isEmpty {
+            return AppCommandPreset.forApplication(draft.application).first { $0.keys == draft.value }?.title ?? "Saved command"
+        }
+        return "Choose command…"
+    }
+
+    private var isLoading: Bool {
+        if case .loading = loadState { return true }
+        return false
+    }
+
+    private func reloadCommands(openApp: Bool = false) {
+        guard let application = draft.application else { return }
+        let request = UUID()
+        requestID = request
+        loadState = .loading
+        let complete: (Result<[AppMenuCommand], CommandError>) -> Void = { result in
+            guard requestID == request else { return }
+            switch result {
+            case .success(let commands): loadState = .loaded(commands)
+            case .failure(let error):
+                loadState = error.requiresOpenApplication ? .needsOpen : .failed(error.localizedDescription)
+            }
+        }
+        if openApp {
+            AppMenuCommands.openForBrowsing(application: application, completion: complete)
+        } else {
+            AppMenuCommands.load(application: application, completion: complete)
+        }
+    }
+
+    private func chooseApp(_ app: CommandApplication) {
+        draft = TriggerAction(kind: .appMenu, application: app.identifier, applicationName: app.name)
+        reloadCommands()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(slot.title) · App command").font(.headline)
+            Text("Choose an app, then pick what a knock should do.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Application").font(.caption)
+                ActionPicker(draft.targetName) {
+                    ForEach(applications) { app in
+                        Button(app.name) { chooseApp(app) }
+                    }
+                }
+                .accessibilityLabel("Application")
+                .accessibilityValue(draft.targetName)
+            }
+            let presets = AppCommandPreset.forApplication(draft.application)
+            if draft.application != nil {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Command").font(.caption)
+                    ActionPicker(commandTitle) {
+                        if !presets.isEmpty {
+                            Section("Common commands") {
+                                ForEach(presets) { preset in
+                                    Button(preset.title) {
+                                        draft.kind = .appKeystroke
+                                        draft.value = preset.keys
+                                        draft.menuPath = nil
+                                    }
+                                }
+                            }
+                        }
+                        ForEach(commandGroups, id: \.self) { group in
+                            Menu(group) {
+                                ForEach(commands.filter { $0.group == group }) { command in
+                                    Button(command.title) {
+                                        draft.kind = .appMenu
+                                        draft.value = ""
+                                        draft.menuPath = command.path
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .disabled(commands.isEmpty && presets.isEmpty)
+                    .accessibilityLabel("Command")
+                    .accessibilityValue(commandTitle)
+                }
+                if isLoading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Reading app commands…").font(.caption)
+                    }
+                } else {
+                    if case .needsOpen = loadState {
+                        Text("Open \(draft.targetName) to read its menu commands.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if case .failed(let message) = loadState {
+                        Text(message).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if commands.isEmpty && presets.isEmpty {
+                        Text("No menu commands found. Open the app’s main window, then refresh.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack {
+                        if !model.accessibilityTrusted {
+                            Button("Allow Accessibility…") { model.requestAccessibility() }
+                        }
+                        if case .needsOpen = loadState {
+                            Button("Open app to load commands") { reloadCommands(openApp: true) }
+                        }
+                        Button("Refresh commands") { reloadCommands() }
+                    }
+                    .controlSize(.small)
+                }
+                Text("The app comes forward when the command runs. Some commands need a document or meeting open.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Cancel") { finish(nil) }
+                Spacer()
+                Button("Save command") {
+                    draft.enabled = true
+                    finish(draft)
+                }
+                .disabled(draft.validationError != nil)
+                .keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.small)
+        }
+        .onAppear {
+            applications = CommandApplication.available()
+            reloadCommands()
+        }
+        .onDisappear { requestID = UUID() }
+        .onChange(of: model.accessibilityTrusted) { _, trusted in
+            if trusted { reloadCommands() }
+        }
+    }
+}
+
+struct SettingsPage: View {
+    @Bindable var model: AppModel
+
+    private var sensitivity: Binding<Double> {
+        Binding(get: { Sensitivity.value(for: model.config.threshold) },
+                set: { model.config.threshold = Sensitivity.threshold(for: $0) })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Detection & feedback").font(.headline)
+            LiveMeter(model: model)
+            VStack(alignment: .leading, spacing: 4) {
+                Slider(value: sensitivity) { Text("Sensitivity") }
+                HStack {
+                    Text("Firmer knocks")
+                    Spacer()
+                    Text("Lighter knocks")
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Toggle("Ignore knocks near typing and clicks", isOn: $model.config.suppressWhileTyping)
+            if model.config.suppressWhileTyping && !model.accessibilityTrusted {
+                Banner(text: "Typing detection needs permission.", button: "Allow…") { model.requestAccessibility() }
+            }
+            Toggle("Play a sound when a trigger runs", isOn: $model.config.playSound)
+            Toggle("Open at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
+            Divider()
+            HStack {
+                Button(model.loadingShortcuts ? "Refreshing…" : "Refresh Shortcuts") { model.reloadShortcuts() }
+                    .disabled(model.loadingShortcuts)
+                Button("Open knock log") { NSWorkspace.shared.open(KnockLog.url) }
+            }
+            .controlSize(.small)
+            if let last = model.lastPattern {
+                Text("Last: \(last)").font(.caption).foregroundStyle(.secondary)
+            }
+            if !model.log.isEmpty {
+                Text("Recent activity").font(.caption.bold())
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(model.log.suffix(8).reversed()) { entry in
+                            Text(entry.text).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .font(.caption)
+                    .textSelection(.enabled)
+                }
+                .frame(maxHeight: 100)
+            }
+        }
+        .toggleStyle(.checkbox)
     }
 }
 

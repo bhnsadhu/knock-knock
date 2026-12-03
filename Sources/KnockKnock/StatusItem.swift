@@ -6,6 +6,7 @@ import SwiftUI
 ///
 /// SwiftUI's MenuBarExtra on macOS 26 opened its popup for an Accessibility
 /// press but ignored real clicks on the icon, so we use NSStatusItem directly.
+@MainActor
 final class StatusItemController: NSObject, NSPopoverDelegate {
     private let model: AppModel
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -44,6 +45,14 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
+    }
+
+    func popoverWillShow(_ notification: Notification) {
+        model.isPopoverOpen = true
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        model.isPopoverOpen = false
     }
 
     /// Keeps the icon in step with the model (connected, flashing on a trigger).

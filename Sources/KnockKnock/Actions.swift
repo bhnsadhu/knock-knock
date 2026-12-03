@@ -7,8 +7,8 @@ enum ActionRunner {
     /// `completion` gets nil on success or an error message, on the main queue.
     static func run(_ action: TriggerAction, completion: @escaping (String?) -> Void) {
         let value = action.value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard action.kind == .none || !value.isEmpty else {
-            completion("nothing entered")
+        if let error = action.validationError {
+            completion(error)
             return
         }
         switch action.kind {
@@ -31,23 +31,161 @@ enum ActionRunner {
             completion(nil)
         case .open:
             open(value, completion: completion)
+        case .appKeystroke:
+            runAppCommand(action, completion: completion)
+        case .appMenu:
+            withActiveApplication(action) { result in
+                switch result {
+                case .failure(let error): completion(error.localizedDescription)
+                case .success(let app):
+                    AppMenuCommands.perform(path: action.menuPath ?? [], in: app.processIdentifier,
+                                            completion: completion)
+                }
+            }
+        }
+    }
+
+    private static func runAppCommand(_ action: TriggerAction, completion: @escaping (String?) -> Void) {
+        guard AXIsProcessTrusted() else {
+            completion("Allow Accessibility in Settings to send app commands.")
+            return
+        }
+        guard let combo = KeyCombo(action.value),
+              combo.supportsApplicationTarget else {
+            completion("Choose an app and command.")
+            return
+        }
+        withActiveApplication(action) { result in
+            switch result {
+            case .failure(let error): completion(error.localizedDescription)
+            case .success(let app):
+                combo.post(to: app.processIdentifier)
+                completion(nil)
+            }
+        }
+    }
+
+    static func applicationURL(_ identifier: String) -> URL? {
+        identifier.hasPrefix("/") ? URL(fileURLWithPath: identifier)
+            : NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier)
+    }
+
+    static func runningApplication(_ identifier: String) -> NSRunningApplication? {
+        guard let url = applicationURL(identifier)?.resolvingSymlinksInPath().standardizedFileURL else { return nil }
+        return NSWorkspace.shared.runningApplications.first {
+            !$0.isTerminated && $0.bundleURL?.resolvingSymlinksInPath().standardizedFileURL == url
+        }
+    }
+
+    private static func activate(_ app: NSRunningApplication) -> Bool {
+        guard !app.isTerminated else { return false }
+        if app.isActive { return true }
+        NSApp?.yieldActivation(to: app)
+        return app.activate()
+    }
+
+    private static func openApplication(at url: URL, completion: @escaping (String?) -> Void) {
+        if let app = runningApplication(url.path) {
+            completion(activate(app) ? nil : "Could not activate the app. Try again.")
+            return
+        }
+        if let bundleID = Bundle(url: url)?.bundleIdentifier {
+            NSApp?.yieldActivation(toApplicationWithBundleIdentifier: bundleID)
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.allowsRunningApplicationSubstitution = false
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
+            DispatchQueue.main.async {
+                completion(error?.localizedDescription ?? (app == nil ? "Could not open the app." : nil))
+            }
+        }
+    }
+
+    private static func withActiveApplication(_ action: TriggerAction,
+                                              completion: @escaping (Result<NSRunningApplication, CommandError>) -> Void) {
+        guard AXIsProcessTrusted() else {
+            completion(.failure(CommandError("Allow Accessibility in Settings to run app commands.")))
+            return
+        }
+        guard let identifier = action.application else {
+            completion(.failure(CommandError("Choose an app first.")))
+            return
+        }
+        let url = applicationURL(identifier)
+        guard let url, FileManager.default.fileExists(atPath: url.path) else {
+            completion(.failure(CommandError("\(action.targetName) is unavailable. Choose the app again.")))
+            return
+        }
+        if let bundleID = Bundle(url: url)?.bundleIdentifier {
+            NSApp?.yieldActivation(toApplicationWithBundleIdentifier: bundleID)
+        }
+        if let app = runningApplication(identifier) {
+            // Activate the existing instance without a reopen event creating another window.
+            guard activate(app) else {
+                completion(.failure(CommandError("Could not activate \(action.targetName). Try again.")))
+                return
+            }
+            waitForApplication(app, deadline: .now() + 5, completion: completion)
+            return
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.allowsRunningApplicationSubstitution = false
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
+            DispatchQueue.main.async {
+                guard let app, error == nil else {
+                    completion(.failure(CommandError(error?.localizedDescription ?? "Could not open \(action.targetName).")))
+                    return
+                }
+                // Opening is asynchronous; a fixed delay can send keys before a window is ready.
+                waitForApplication(app, deadline: .now() + 5, completion: completion)
+            }
+        }
+    }
+
+    private static func waitForApplication(_ app: NSRunningApplication, deadline: DispatchTime,
+                                           completion: @escaping (Result<NSRunningApplication, CommandError>) -> Void) {
+        guard !app.isTerminated, DispatchTime.now() < deadline else {
+            completion(.failure(CommandError("The app did not become active. Open it and try again.")))
+            return
+        }
+        if app.isFinishedLaunching && app.isActive {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                guard !app.isTerminated, app.isActive, AXIsProcessTrusted() else {
+                    completion(.failure(CommandError("The app lost focus or Accessibility permission. Try again.")))
+                    return
+                }
+                completion(.success(app))
+            }
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                waitForApplication(app, deadline: deadline, completion: completion)
+            }
         }
     }
 
     private static func open(_ value: String, completion: @escaping (String?) -> Void) {
         if !value.hasPrefix("/") && !value.hasPrefix("~"), let url = URL(string: value), url.scheme != nil {
+            if url.isFileURL && url.pathExtension.lowercased() == "app" {
+                openApplication(at: url, completion: completion)
+                return
+            }
             completion(NSWorkspace.shared.open(url) ? nil : "could not open \(value)")
             return
         }
         let path = (value as NSString).expandingTildeInPath
         if FileManager.default.fileExists(atPath: path) {
-            completion(NSWorkspace.shared.open(URL(fileURLWithPath: path)) ? nil : "could not open \(path)")
+            let url = URL(fileURLWithPath: path)
+            if url.pathExtension.lowercased() == "app" {
+                openApplication(at: url, completion: completion)
+            } else {
+                completion(NSWorkspace.shared.open(url) ? nil : "could not open \(path)")
+            }
             return
         }
         if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: value) {
-            NSWorkspace.shared.openApplication(at: appURL, configuration: .init()) { _, error in
-                DispatchQueue.main.async { completion(error?.localizedDescription) }
-            }
+            openApplication(at: appURL, completion: completion)
             return
         }
         runProcess("/usr/bin/open", ["-a", value], completion: completion)
@@ -88,13 +226,47 @@ enum ActionRunner {
             let out = Pipe()
             process.standardOutput = out
             process.standardError = FileHandle.nullDevice
-            guard (try? process.run()) != nil else { return }
+            guard (try? process.run()) != nil else {
+                DispatchQueue.main.async { completion([]) }
+                return
+            }
             let data = out.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
-            let names = String(data: data, encoding: .utf8)?
+            let names = process.terminationStatus == 0 ? String(data: data, encoding: .utf8)?
                 .split(separator: "\n").map(String.init).filter { !$0.isEmpty }.sorted() ?? []
+                : []
             DispatchQueue.main.async { completion(names) }
         }
+    }
+}
+
+extension TriggerAction {
+    var validationError: String? {
+        guard kind != .none else { return nil }
+        if kind == .appMenu {
+            guard let application, !application.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return "Choose an app first."
+            }
+            guard let menuPath, menuPath.count >= 2, menuPath.allSatisfy({ !$0.isEmpty }) else {
+                return "Choose a command."
+            }
+            return nil
+        }
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return kind == .appKeystroke ? "Enter a keyboard shortcut, such as cmd+shift+p." : "Enter an action first."
+        }
+        if needsAccessibility {
+            guard let combo = KeyCombo(value) else { return "Use a key combo such as cmd+shift+p or ctrl+grave." }
+            if kind == .appKeystroke {
+                guard let application, !application.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return "Choose the app that should receive this command."
+                }
+                if !combo.supportsApplicationTarget {
+                    return "Media keys control the system. Use the app’s own keyboard shortcut here."
+                }
+            }
+        }
+        return nil
     }
 }
 
@@ -109,7 +281,8 @@ struct KeyCombo {
     let flags: CGEventFlags
 
     init?(_ text: String) {
-        let parts = text.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+        let parts = text.lowercased().split(separator: "+", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let keyName = parts.last, !keyName.isEmpty else { return nil }
         var flags: CGEventFlags = []
         for modifier in parts.dropLast() {
@@ -132,16 +305,26 @@ struct KeyCombo {
         self.flags = flags
     }
 
-    func post() {
+    var supportsApplicationTarget: Bool {
+        if case .code = key { return true }
+        return false
+    }
+
+    func post(to processID: pid_t? = nil) {
         switch key {
         case .code(let code):
             let source = CGEventSource(stateID: .hidSystemState)
             for down in [true, false] {
                 let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
                 event?.flags = flags
-                event?.post(tap: .cghidEventTap)
+                if let processID {
+                    event?.postToPid(processID)
+                } else {
+                    event?.post(tap: .cghidEventTap)
+                }
             }
         case .media(let media):
+            guard processID == nil else { return }
             for down in [true, false] {
                 let flags = NSEvent.ModifierFlags(rawValue: down ? 0xA00 : 0xB00)
                 let data1 = Int((media << 16) | ((down ? 0xA : 0xB) << 8))

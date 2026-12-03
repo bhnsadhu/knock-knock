@@ -2,7 +2,7 @@ import Foundation
 import KnockCore
 
 enum ActionKind: String, Codable, CaseIterable, Identifiable {
-    case none, shortcut, shell, keystroke, open
+    case none, shortcut, shell, keystroke, open, appKeystroke, appMenu
 
     var id: String { rawValue }
 }
@@ -12,11 +12,18 @@ struct TriggerAction: Codable, Equatable {
     var value = ""
     /// Switched off keeps the choice, so turning it back on restores it.
     var enabled = true
+    var application: String?
+    var applicationName: String?
+    var menuPath: [String]?
 
-    init(kind: ActionKind = .none, value: String = "", enabled: Bool = true) {
+    init(kind: ActionKind = .none, value: String = "", enabled: Bool = true,
+         application: String? = nil, applicationName: String? = nil, menuPath: [String]? = nil) {
         self.kind = kind
         self.value = value
         self.enabled = enabled
+        self.application = application
+        self.applicationName = applicationName
+        self.menuPath = menuPath
     }
 
     init(from decoder: Decoder) throws {
@@ -24,9 +31,14 @@ struct TriggerAction: Codable, Equatable {
         kind = try c.decodeIfPresent(ActionKind.self, forKey: .kind) ?? .none
         value = try c.decodeIfPresent(String.self, forKey: .value) ?? ""
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        application = try c.decodeIfPresent(String.self, forKey: .application)
+        applicationName = try c.decodeIfPresent(String.self, forKey: .applicationName)
+        menuPath = try c.decodeIfPresent([String].self, forKey: .menuPath)
     }
 
     var isOn: Bool { enabled && kind != .none }
+    var needsAccessibility: Bool { kind == .keystroke || kind == .appKeystroke || kind == .appMenu }
+    var targetName: String { applicationName ?? application ?? "Choose an app" }
 
     var summary: String {
         let v = value.trimmingCharacters(in: .whitespaces)
@@ -36,6 +48,8 @@ struct TriggerAction: Codable, Equatable {
         case .shell: return "$ \(v)"
         case .keystroke: return "⌨ \(v)"
         case .open: return "Open \(v)"
+        case .appKeystroke: return "\(targetName): \(v)"
+        case .appMenu: return "\(targetName): \((menuPath ?? []).joined(separator: " › "))"
         }
     }
 
@@ -50,6 +64,34 @@ struct TriggerAction: Codable, Equatable {
         case .open: return "Open \(v)"
         case .shell: return "Command"
         case .keystroke: return "Keys \(v)"
+        case .appKeystroke:
+            let command = AppCommandPreset.forApplication(application).first { $0.keys == v }?.title ?? v
+            return "\(targetName): \(command)"
+        case .appMenu: return "\(targetName): \(menuPath?.last ?? "Choose command…")"
+        }
+    }
+}
+
+struct AppCommandPreset: Identifiable {
+    let title: String
+    let keys: String
+    var id: String { keys }
+
+    static func forApplication(_ identifier: String?) -> [Self] {
+        switch identifier {
+        case "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders":
+            return [.init(title: "Command Palette", keys: "cmd+shift+p"),
+                    .init(title: "Toggle terminal", keys: "ctrl+grave"),
+                    .init(title: "Quick Open", keys: "cmd+p")]
+        case "us.zoom.xos":
+            return [.init(title: "Mute / unmute microphone", keys: "cmd+shift+a"),
+                    .init(title: "Start / stop video", keys: "cmd+shift+v")]
+        case "com.spotify.client":
+            return [.init(title: "Play / pause", keys: "space"),
+                    .init(title: "Search", keys: "cmd+k"),
+                    .init(title: "Go to queue", keys: "opt+shift+q")]
+        default:
+            return []
         }
     }
 }
@@ -132,10 +174,13 @@ struct AppConfig: Codable, Equatable {
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
         threshold = try c.decodeIfPresent(Double.self, forKey: .threshold) ?? d.threshold
         maxGap = try c.decodeIfPresent(Double.self, forKey: .maxGap) ?? d.maxGap
+        threshold = threshold.isFinite ? min(max(threshold, Sensitivity.light), Sensitivity.firm) : d.threshold
+        maxGap = maxGap.isFinite ? min(max(maxGap, 0.2), 1.2) : d.maxGap
         suppressWhileTyping = try c.decodeIfPresent(Bool.self, forKey: .suppressWhileTyping) ?? d.suppressWhileTyping
         playSound = try c.decodeIfPresent(Bool.self, forKey: .playSound) ?? d.playSound
         triggers = try c.decodeIfPresent([String: TriggerAction].self, forKey: .triggers) ?? d.triggers
         sideModel = try? c.decodeIfPresent(SideModel.self, forKey: .sideModel)
+        if sideModel?.isValid == false { sideModel = nil }
         calibrationLeft = try? c.decodeIfPresent([[Double]].self, forKey: .calibrationLeft)
         calibrationRight = try? c.decodeIfPresent([[Double]].self, forKey: .calibrationRight)
     }

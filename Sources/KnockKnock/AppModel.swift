@@ -70,15 +70,22 @@ final class AppModel {
     var config: AppConfig {
         didSet {
             guard config != oldValue else { return }
-            config.save()
+            saveConfiguration(config)
+            grouper.reset()
             grouper.maxGap = config.maxGap
             if config.threshold != oldValue.threshold { pushConfig() }
         }
     }
 
-    var connected = false
-    var status: SensorStatus?
-    var daemonError: String?
+    var connected = false {
+        didSet { if !connected { grouper.reset() } }
+    }
+    var status: SensorStatus? {
+        didSet { if status?.sensorOK != true || status?.moving == true { grouper.reset() } }
+    }
+    var daemonError: String? {
+        didSet { if daemonError != nil { grouper.reset() } }
+    }
     var lastPattern: String?
     var lastSlot: TriggerSlot?
     var lastTapSide: Side?
@@ -88,23 +95,41 @@ final class AppModel {
     var accessibilityTrusted = AXIsProcessTrusted()
     var calibration: CalibrationSession?
     var shortcutNames: [String] = []
+    var loadingShortcuts = false
+    var runningSlots: Set<TriggerSlot> = []
+    var isPopoverOpen = false {
+        didSet { if isPopoverOpen != oldValue { grouper.reset() } }
+    }
+    var isEditingAppCommand = false {
+        didSet { if isEditingAppCommand != oldValue { grouper.reset() } }
+    }
 
+    private var isChoosingCommand: Bool { isPopoverOpen && isEditingAppCommand }
+
+    @ObservationIgnored private let saveConfiguration: (AppConfig) -> Void
+    @ObservationIgnored private let runAction: (TriggerAction, @escaping (String?) -> Void) -> Void
     @ObservationIgnored private var grouper = PatternGrouper()
     @ObservationIgnored private var recentInput: [Double] = []
     @ObservationIgnored private let client = DaemonClient()
     @ObservationIgnored private var timers: [Timer] = []
     @ObservationIgnored private var inputMonitor: InputMonitor?
 
-    init() {
-        var loaded = AppConfig.load()
+    init(config: AppConfig = .load(), startServices: Bool = true,
+         saveConfiguration: @escaping (AppConfig) -> Void = { $0.save() },
+         runAction: @escaping (TriggerAction, @escaping (String?) -> Void) -> Void = ActionRunner.run) {
+        self.saveConfiguration = saveConfiguration
+        self.runAction = runAction
+        var loaded = config
         if let left = loaded.calibrationLeft, let right = loaded.calibrationRight,
            let retrained = SideModel.train(left: left, right: right), retrained != loaded.sideModel {
             // Pick up classifier improvements without recalibrating.
             loaded.sideModel = retrained
-            loaded.save()
+            saveConfiguration(loaded)
         }
-        config = loaded
-        grouper.maxGap = config.maxGap
+        self.config = loaded
+        grouper.maxGap = loaded.maxGap
+
+        guard startServices else { return }
 
         client.onMessage = { [weak self] in self?.handle($0) }
         client.onConnectionChange = { [weak self] up in
@@ -132,7 +157,7 @@ final class AppModel {
         if !connected { return .error }
         if daemonError != nil { return .error }
         guard let status else { return .warning }
-        if !status.sensorOK || status.moving || !config.enabled { return .warning }
+        if !status.sensorOK || status.moving || !config.enabled || isChoosingCommand { return .warning }
         return .ok
     }
 
@@ -142,6 +167,7 @@ final class AppModel {
         guard let status else { return "Connecting…" }
         if !status.sensorOK { return "Motion sensor isn't responding" }
         if !config.enabled { return "Paused" }
+        if isChoosingCommand { return "Paused while choosing a command" }
         if status.moving { return "Paused while the Mac is moving" }
         return "Listening · \(Int((status.accelRate / 50).rounded() * 50)) Hz"
     }
@@ -167,7 +193,7 @@ final class AppModel {
         }
     }
 
-    private func handleTap(_ tap: Tap) {
+    func handleTap(_ tap: Tap) {
         let nearInput = isNearInput(tap.time)
         let guess = config.sideModel?.classify([tap])
         let note = String(format: "knock %.3f g, %@", tap.magnitude,
@@ -180,11 +206,13 @@ final class AppModel {
             if calibration?.step == .done { commitCalibration() }
             return
         }
-        guard config.enabled else {
-            KnockLog.write(note + " — ignored (KnockKnock is off)")
+        guard canListen else {
+            grouper.reset()
+            KnockLog.write(note + " — ignored (detection paused or unavailable)")
             return
         }
         if config.suppressWhileTyping && nearInput {
+            grouper.reset()
             KnockLog.write(note + " — ignored (just clicked/typed)")
             return
         }
@@ -197,8 +225,17 @@ final class AppModel {
         if let pattern { fire(pattern) }
     }
 
-    private func tick() {
-        let pattern = grouper.poll(now: Date().timeIntervalSince1970)
+    private var canListen: Bool {
+        config.enabled && calibration == nil && connected && daemonError == nil
+            && status?.sensorOK == true && status?.moving == false && !isChoosingCommand
+    }
+
+    func tick(now: Double = Date().timeIntervalSince1970) {
+        guard canListen else {
+            grouper.reset()
+            return
+        }
+        let pattern = grouper.poll(now: now)
         logRejectedGroup()
         if let pattern { fire(pattern) }
     }
@@ -212,7 +249,17 @@ final class AppModel {
     }
 
     private func fire(_ pattern: KnockPattern) {
+        guard canListen else { return }
+        // A keyboard/click event can arrive after its vibration was detected.
+        guard !config.suppressWhileTyping || !pattern.taps.contains(where: { isNearInput($0.time) }) else {
+            KnockLog.write("→ pattern ignored (just clicked/typed)")
+            return
+        }
         let (side, confidence) = config.sideModel?.classify(pattern.taps) ?? (.unknown, 0)
+        guard side != .unknown else {
+            addLog("Set up left and right knocks before running actions.")
+            return
+        }
         guard let slot = resolveSlot(side: side, count: pattern.count) else { return }
         let action = config.action(for: slot)
         lastSlot = slot
@@ -227,14 +274,11 @@ final class AppModel {
         KnockLog.write("→ ×\(pattern.count) (\(sideNote)) → \(slot.title) → \(action.summary)")
         flashIcon()
         if config.playSound { NSSound(named: "Tink")?.play() }
-        ActionRunner.run(action) { [weak self] error in
-            if let error { KnockLog.write("  action failed: \(error)") }
-            self?.addLog(error.map { "\(slot.title) failed: \($0)" } ?? "\(slot.title) → \(action.displayName)")
-        }
+        run(action, for: slot)
     }
 
     private func resolveSlot(side: Side, count: Int) -> TriggerSlot? {
-        TriggerSlot.slot(side: side == .right ? .right : .left, count: count)
+        TriggerSlot.slot(side: side, count: count)
     }
 
     private func pushConfig() {
@@ -248,8 +292,7 @@ final class AppModel {
         inputMonitor = InputMonitor { [weak self] in self?.noteInput() }
     }
 
-    private func noteInput() {
-        let now = Date().timeIntervalSince1970
+    func noteInput(at now: Double = Date().timeIntervalSince1970) {
         recentInput.append(now)
         recentInput.removeAll { now - $0 > 2 }
     }
@@ -287,13 +330,33 @@ final class AppModel {
 
     func test(_ slot: TriggerSlot) {
         let action = config.action(for: slot)
-        ActionRunner.run(action) { [weak self] error in
-            self?.addLog(error.map { "Test \(slot.title) failed: \($0)" } ?? "Test \(slot.title) → \(action.displayName)")
+        guard action.isOn else { return }
+        run(action, for: slot)
+    }
+
+    private func run(_ action: TriggerAction, for slot: TriggerSlot) {
+        // Never queue a second action that could steal focus after the first one finishes.
+        guard runningSlots.isEmpty else {
+            addLog("An action is still running. Try again when it finishes.")
+            return
+        }
+        runningSlots.insert(slot)
+        addLog("\(slot.title): running \(action.displayName)…")
+        runAction(action) { [weak self] error in
+            self?.runningSlots.remove(slot)
+            if let error { KnockLog.write("  action failed: \(error)") }
+            let success = action.kind == .appKeystroke ? "Sent to \(action.targetName): \(action.value)" : action.displayName
+            self?.addLog(error.map { "\(slot.title) failed: \($0)" } ?? "\(slot.title) → \(success)")
         }
     }
 
     func reloadShortcuts() {
-        ActionRunner.listShortcuts { [weak self] in self?.shortcutNames = $0 }
+        guard !loadingShortcuts else { return }
+        loadingShortcuts = true
+        ActionRunner.listShortcuts { [weak self] in
+            self?.shortcutNames = $0
+            self?.loadingShortcuts = false
+        }
     }
 
     var launchAtLogin: Bool {
